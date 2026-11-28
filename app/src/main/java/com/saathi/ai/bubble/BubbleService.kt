@@ -41,6 +41,9 @@ class BubbleService : Service() {
         // Minimized wake while the bubble is already showing: shrink it.
         if (intent?.action == null && intent?.getBooleanExtra(EXTRA_MINIMIZED, false) == true) {
             bubble?.minimizeToDot()
+            // v6 Wave 4 (N2): চলতি সার্ভিসে মিনিমাইজড ওয়েক এলে ফ্ল্যাগ
+            // এখানেই শেষ — নইলে পরের রিস্টার্টে বাসি true পড়ত।
+            pendingMinimized = false
         }
         when (intent?.action) {
             ACTION_HIDE -> {
@@ -183,7 +186,12 @@ class BubbleService : Service() {
          * tile wake) instead of the full panel.
          */
         fun show(context: Context, minimized: Boolean = false): Boolean {
-            if (minimized) pendingMinimized = true
+            // v6 Wave 4 (N2): আগে শুধু true হলে ফ্ল্যাগ বসত, false হলে
+            // বসত না — সার্ভিস চলতে থাকা অবস্থায় show(minimized=true)
+            // এলে onStartCommand ডট করত ঠিকই, কিন্তু ফ্ল্যাগ থেকে যেত;
+            // পরের বার সার্ভিস নতুন করে উঠলে (onDestroy-এর পর) কেউ না
+            // চাইলেও ডট হয়ে খুলত। এখন মানটা যেমন আসে তেমনই বসে।
+            pendingMinimized = minimized
             val intent = Intent(context, BubbleService::class.java)
                 .putExtra(EXTRA_MINIMIZED, minimized)
             return try {

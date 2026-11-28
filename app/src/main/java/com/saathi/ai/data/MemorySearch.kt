@@ -35,10 +35,11 @@ class MemorySearch(private val context: Context) {
         val hits = mutableListOf<Hit>()
         val fmt = SimpleDateFormat("dd MMM yy", Locale.US)
         try {
-            MemoryStore(context).all().forEach { e ->
+            val mem = MemoryStore(context)
+            mem.all().forEach { e ->
                 val hay = "${e.key} ${e.value}".lowercase()
                 val s = score(hay, q, words, kind = 5)
-                if (s > 0) hits.add(Hit("মেমোরি", e.key.take(40), e.value.take(90), s, fmt.format(Date(e.createdAt)), e.createdAt))
+                if (s > 0) hits.add(Hit("মেমোরি", "${mem.kindLabel(e.kind)}: ${e.key.take(40)}", e.value.take(90), s, fmt.format(Date(e.createdAt)), e.createdAt))
             }
             ChatStore(context).chats().forEach { c ->
                 val hay = (c.title + " " + c.messages.joinToString(" ") { it.text }).lowercase()

@@ -101,6 +101,14 @@ fun MemoryScreen(
             Section("মনে রাখা কথা", SaathiIcons.Brain) {
                 if (facts.isEmpty()) {
                     Hint("এখনো কিছু মনে নেই। কথা বলার সময় Jimi নিজেই সেভ করবে — অথবা নিচে লিখে যোগ করো।")
+                } else {
+                    // Kind breakdown, so fact / preference / place / learned are visible.
+                    val byKind = facts.groupBy { it.kind }
+                    val breakdown = listOf("fact", "preference", "location", "learned")
+                        .mapNotNull { k -> byKind[k]?.let { "${memory.kindLabel(k)} ${it.size}টি" } }
+                        .joinToString(" · ")
+                    Hint(breakdown)
+                    Spacer(Modifier.height(6.dp))
                 }
                 facts.forEach { f ->
                     Row(
@@ -113,6 +121,7 @@ fun MemoryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
+                            Text(memory.kindLabel(f.kind), color = jimi.secondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                             Text(f.key, color = jimi.secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Text(f.value, color = jimi.textPrimary, fontSize = 13.sp)
                             Text(memory.humanDate(f.createdAt), color = jimi.textMuted, fontSize = 9.5.sp)
@@ -210,7 +219,7 @@ fun MemoryScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(r.text, color = jimi.textPrimary, fontSize = 13.sp)
-                            Text("⏰ ${r.time}", color = jimi.secondary, fontSize = 11.sp)
+                            Text("সময়: ${r.time}", color = jimi.secondary, fontSize = 11.sp)
                         }
                         Box(
                             modifier = Modifier

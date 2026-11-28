@@ -74,6 +74,47 @@ class VideoLab(private val context: Context) {
     }
 
     /**
+     * v6 Wave 3 — «এই ভিডিওটা দেখো»-র একটাই পথ (`watch_video` টুল):
+     * 10টি টাইমস্ট্যাম্পসহ নমুনা ফ্রেম + দৈর্ঘ্য + অডিও ট্র্যাক আছে কি না —
+     * এক রিপোর্টে। [fullFrame] true হলে মাঝের ফ্রেমটা
+     * [VisionLab.describeFull] দিয়ে পুরো বর্ণনা করা হয় (OCR + বস্তু +
+     * অফলাইন তথ্য) — 10 ফ্রেমে 10 বার মডেল ডাকা হয় না, শুধু একটায়।
+     *
+     * সৎ সীমা: ভিডিওর অডিও transcribe করা হয় না — শব্দ শোনা হয়নি, শুধু
+     * ট্র্যাক আছে কি না বলা হয়। শব্দের বর্ণনা চাইলে অডিও আলাদা করে
+     * চালিয়ে Live-এ শোনাতে হবে (দেখো [audioTrack])।
+     */
+    fun watch(path: String, fullFrame: Boolean = false): String {
+        if (!prefs.isConfigured) return "ব্যর্থ: API কী নেই — ভিডিও বোঝার জন্য মডেল দরকার"
+        val f = File(path)
+        if (!f.exists()) return "ব্যর্থ: ভিডিও পাওয়া যায়নি — $path"
+        val dur = durationMs(path)
+        val audio = mu.audioTrackInfo(path)
+        val summary = framesAsk(path, "summarize")
+        if (summary.startsWith("ব্যর্থ")) return summary
+        val body = buildString {
+            appendLine("সফল: ভিডিও দেখা হয়েছে (10টি নমুনা ফ্রেম)")
+            appendLine("দৈর্ঘ্য: ${if (dur > 0) clock(dur) else "অজানা"}")
+            appendLine("অডিও: $audio")
+            appendLine("নোট: ভিডিওর অডিও transcribe করা হয়নি — শব্দ শোনা হয়নি, শুধু অডিও ট্র্যাক আছে কি না জানানো হলো। ফ্রেম দেখে শব্দ সম্পর্কে অনুমান করা হয়নি।")
+            appendLine(summary.substringAfter("\n", summary))
+            if (fullFrame) {
+                appendLine()
+                appendLine(describeMiddleFrame(path))
+            }
+        }
+        return body.trim()
+    }
+
+    /** মাঝের ফ্রেমের পুরো বর্ণনা — VisionLab.describeFull-এর সঙ্গে জোড়া। */
+    private fun describeMiddleFrame(path: String): String {
+        val frames = mu.videoFramesAt(path, FRAME_COUNT, 640)
+        if (frames.isEmpty()) return "মাঝের ফ্রেমের বর্ণনা করা যায়নি — ফ্রেম ডিকোড হয়নি।"
+        val middle = frames[frames.size / 2]
+        return VisionLab(context).describeVideoFrame(middle.jpeg, "মাঝের ফ্রেম (${stampMs(middle.atMs)})")
+    }
+
+    /**
      * v5: ভিডিওর অডিও ট্র্যাক আলাদা করে বোঝার পথ। ফ্রেম-ভিত্তিক বিশ্লেষণ
      * শব্দ শুনতে পারে না — তাই এই মেথড সত্যিটা বলে: অডিও আছে কি না,
      * থাকলে কী করতে হবে (অডিও আলাদা করে চালিয়ে Live সেশনে শোনানো, বা
@@ -406,6 +447,7 @@ class VideoLab(private val context: Context) {
         appendLine("• info: দৈর্ঘ্য/রেজল্যুশন/ফ্রেমরেট/ঘূর্ণন (অফলাইন)")
         appendLine("• scenes: দৃশ্য-পরিবর্তনের সময় (অফলাইন, হিস্টোগ্রাম)")
         appendLine("• posterFrame: একটি ফ্রেম ছবি হিসেবে (অফলাইন)")
+        appendLine("• watch: «এই ভিডিওটা দেখো» — 10টি টাইমস্ট্যাম্পসহ ফ্রেম + দৈর্ঘ্য + অডিও আছে কি না (মডেল; অডিও transcribe করা হয় না)")
         appendLine("• summarize: ভিডিওতে কী হচ্ছে (মডেল; বড় ফাইলে 10টি টাইমস্ট্যাম্পসহ নমুনা ফ্রেম)")
         appendLine("• audioTrack: ভিডিওর অডিও ট্র্যাক আছে কি না + শব্দ বোঝার সত্যি পথ (ফ্রেম থেকে শব্দ বোঝা যায় না)")
         appendLine("• subtitles: দৃশ্যমান লেখা → .srt (মডেল)")

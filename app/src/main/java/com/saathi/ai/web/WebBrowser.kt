@@ -395,6 +395,12 @@ object WebBrowser {
         return "ট্যাব $id এখন চলমান — ${tab.url}"
     }
 
+    /** v6 Wave 4 — চলমান ট্যাবের আইডি, যাতে মাল্টি-সাইট রেসিপিতে আগের ট্যাবে ফেরা যায়। */
+    fun currentTabId(): Int = activeId
+
+    /** চলমান ট্যাবের ঠিকানা (blackboard-এর `url:` লাইনের জন্য)। */
+    fun currentUrl(): String = tabs[activeId]?.url.orEmpty()
+
     fun closeTab(context: Context, id: Int): String {
         val tab = tabs.remove(id) ?: return "এই আইডিতে ট্যাব নেই: $id"
         onMain {

@@ -43,10 +43,11 @@ class JimiTileService : TileService() {
         super.onClick()
         SessionHub.update { it.copy(phase = Phase.CONNECTING) }
 
-        // v5 Wave 4 — tile tap opens the minimized screen automatically: the
-        // floating bubble IS the minimized Jimi. show(minimized=true) opens it
-        // as a small dot, and the "minimized" extra below makes MainActivity
-        // step aside to that dot instead of staying full-screen.
+        // v5 Wave 4, v6 Wave 3-এ আবার যাচাই করা — tile tap opens the minimized
+        // screen automatically: the floating bubble IS the minimized Jimi.
+        // show(minimized=true) opens it as a small dot, and the "minimized"
+        // extra below makes MainActivity step aside to that dot instead of
+        // staying full-screen.
         runCatching { BubbleService.show(this, minimized = true) }
 
         val open = Intent(this, MainActivity::class.java).apply {

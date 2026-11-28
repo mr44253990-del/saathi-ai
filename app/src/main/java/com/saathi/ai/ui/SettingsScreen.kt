@@ -88,6 +88,20 @@ fun SettingsScreen(
     var searchGrounding by remember { mutableStateOf(prefs.searchGrounding) }
     var revealKey by remember { mutableStateOf(false) }
     var memory by remember { mutableStateOf(prefs.recall()) }
+    // v6 Wave 2 — লোকেশন সেভ + স্ট্যাটাস কার্ডের state।
+    var placeName by remember { mutableStateOf("") }
+    var placeStatus by remember { mutableStateOf("") }
+    var savedPlaces by remember {
+        mutableStateOf<List<com.saathi.ai.data.MemoryStore.Entry>>(emptyList())
+    }
+    var a11yOn by remember { mutableStateOf(false) }
+    var assistantOn by remember { mutableStateOf(false) }
+    // v6 Wave 4 — AssistantSetup.statusText() দেখানো হয় (আগে শুধু
+    // assistantOn বুলিয়ান দিয়ে নিজের মতো লেখা হতো, আসল ডিফল্টের নাম
+    // দেখাত না)। সিস্টেম ডায়ালগ কোনো রেজাল্ট ফেরত দেয় না, তাই স্ট্যাটাস
+    // বাটন চাপলে আর Settings খুললে আবার পড়া হয়।
+    var assistantStatus by remember { mutableStateOf("অবস্থা দেখা হচ্ছে…") }
+    var assistantRefreshTick by remember { mutableStateOf(0) }
     // S1/S2 — সব সেটিং auto-save: বদলালেই সঙ্গে সঙ্গে prefs-এ লেখা হয়,
     // আলাদা "সেভ করো" বাটন নেই। প্রতিটা বদলে ছোট "সেভ হয়েছে" ইঙ্গিত
     // 1.5 সেকেন্ড দেখিয়ে মিলিয়ে যায় (savedTick বাড়লেই টাইমার নতুন করে শুরু)।
@@ -122,6 +136,28 @@ fun SettingsScreen(
         }
     }
 
+    // v6 Wave 4 — ডিফল্ট অ্যাসিস্ট্যান্ট স্ট্যাটাস আবার পড়া (IO থ্রেডে:
+    // secure setting + PackageManager ছোঁয়)। সিস্টেম ডায়ালগ থেকে ফিরে
+    // কোনো কলব্যাক আসে না, তাই বাটন চাপলে/রিপোর্ট বদলালে tick বাড়িয়ে
+    // আবার পড়া হয়; Settings খুললেও প্রথমবার পড়া হয়।
+    fun refreshAssistant() {
+        scope.launch {
+            val on = withContext(Dispatchers.IO) {
+                val s = com.saathi.ai.assist.AssistantSetup
+                s.isRoleHeld(context) || s.isOurServiceDefault(context) ||
+                    s.isOurActivityDefault(context)
+            }
+            val st = withContext(Dispatchers.IO) {
+                runCatching { com.saathi.ai.assist.AssistantSetup.statusText(context) }
+                    .getOrDefault("ডিফল্ট অ্যাসিস্ট্যান্টের অবস্থা জানা যায়নি")
+            }
+            assistantOn = on
+            assistantStatus = st
+        }
+    }
+
+    LaunchedEffect(assistantRefreshTick) { refreshAssistant() }
+
     // Both of these touch su / PackageManager, so they never run on the UI thread.
     LaunchedEffect(Unit) {
         deepInfo = withContext(Dispatchers.IO) {
@@ -132,6 +168,23 @@ fun SettingsScreen(
             val acc = com.saathi.ai.access.JimiAccessibilityService.instance != null
             "রুট: ${if (root) "আছে (su চলছে)" else "নেই"} · Termux: ${if (termux) "ইনস্টল" else "ইনস্টল নেই"} · " +
                 "অ্যাক্সেসিবিলিটি: ${if (acc) "চালু" else "বন্ধ"}"
+        }
+    }
+
+    // Accessibility + Default Assistant স্ট্যাটাস আর সেভ করা জায়গাগুলো
+    // একবার পড়ে নেওয়া (IO থ্রেডে — resolveActivity/PackageManager ছোঁয়)।
+    LaunchedEffect(Unit) {
+        a11yOn = withContext(Dispatchers.IO) {
+            com.saathi.ai.access.JimiAccessibilityService.instance != null
+        }
+        assistantOn = withContext(Dispatchers.IO) {
+            val s = com.saathi.ai.assist.AssistantSetup
+            s.isRoleHeld(context) || s.isOurServiceDefault(context) ||
+                s.isOurActivityDefault(context)
+        }
+        savedPlaces = withContext(Dispatchers.IO) {
+            runCatching { com.saathi.ai.data.MemoryStore(context).locations() }
+                .getOrDefault(emptyList())
         }
     }
 
@@ -146,8 +199,9 @@ fun SettingsScreen(
 
     val scroll = rememberScrollState()
     val sectionNames = listOf(
-        "কী", "মডেল", "কণ্ঠ", "চেহারা", "ডাক",
-        "রুট/টার্মিনাল", "ব্যাকগ্রাউন্ড", "অটো রিকানেক্ট", "বাবল", "ভিশন", "হেলথ", "মেমরি", "অ্যাডভান্সড"
+        "কী", "কণ্ঠ ও ভাষা", "ব্যক্তিত্ব", "চেহারা", "ডাক", "মেমরি",
+        "লোকেশন", "অ্যাক্সেসিবিলিটি", "ডিফল্ট অ্যাসিস্ট্যান্ট",
+        "রুট/টার্মিনাল", "ব্যাকগ্রাউন্ড", "অটো রিকানেক্ট", "বাবল", "ভিশন", "হেলথ", "অ্যাডভান্সড"
     )
     val activeSection = if (scroll.maxValue <= 0) 0 else
         ((scroll.value.toFloat() / scroll.maxValue) * (sectionNames.size - 1)).roundToInt()
@@ -206,12 +260,12 @@ fun SettingsScreen(
                         .border(1.dp, Color(0xFFE8A33D).copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                         .padding(13.dp)
                 ) {
-                    Text("সতর্কতা: Keystore কাজ করছে না", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("সতর্কতা: Keystore কাজ করছে না", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "এই ফোনে এনক্রিপ্ট করা সংরক্ষণ চালু হয়নি, তাই API key এনক্রিপ্ট ছাড়া সংরক্ষিত হচ্ছে। " +
                             "Keystore ঠিক থাকলে এই বার্তা দেখাবে না।",
-                        color = TextPrimary.copy(alpha = 0.85f), fontSize = 11.sp, lineHeight = 16.sp
+                        color = TextPrimary.copy(alpha = 0.85f), fontSize = 14.sp, lineHeight = 16.sp
                     )
                 }
                 Spacer(Modifier.height(14.dp))
@@ -228,7 +282,7 @@ fun SettingsScreen(
                         onSaved()
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("AIza…", color = TextMuted, fontSize = 13.sp) },
+                    placeholder = { Text("AIza…", color = TextMuted, fontSize = 14.sp) },
                     visualTransformation = if (revealKey) VisualTransformation.None
                     else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -250,7 +304,7 @@ fun SettingsScreen(
                 Text(
                     "এটা তোমার ফোনেই এনক্রিপ্ট হয়ে সেভ থাকবে, কোথাও পাঠানো হয় না।",
                     color = TextMuted,
-                    fontSize = 10.5.sp,
+                    fontSize = 14.sp,
                     lineHeight = 15.sp
                 )
                 Spacer(Modifier.height(10.dp))
@@ -266,7 +320,7 @@ fun SettingsScreen(
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("ফ্রি API Key নাও", color = Violet, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("ফ্রি API Key নাও", color = Violet, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(6.dp))
                     Icon(SaathiIcons.OpenInNew, null, tint = Violet, modifier = Modifier.size(13.dp))
                 }
@@ -274,8 +328,10 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(14.dp))
 
-            // ---------- Model
-            SectionCard(title = "মডেল", icon = SaathiIcons.Brain) {
+            // ---------- কণ্ঠ, ভাষা ও মডেল (v6 Wave 2: এক গ্রুপে)
+            SectionCard(title = "কণ্ঠ, ভাষা ও মডেল", icon = SaathiIcons.Mic) {
+                Text("মডেল", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
                 ChipRow(
                     options = SecurePrefs.MODELS,
                     selected = model,
@@ -290,19 +346,33 @@ fun SettingsScreen(
                     }
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(text = model, color = TextMuted, fontSize = 10.5.sp)
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            // ---------- Voice
-            SectionCard(title = "কণ্ঠস্বর", icon = SaathiIcons.Mic) {
+                Text(text = model, color = TextMuted, fontSize = 14.sp)
+                Spacer(Modifier.height(14.dp))
+                Text("কণ্ঠস্বর", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
                 ChipRow(
                     options = SecurePrefs.VOICES,
                     selected = voice,
                     onSelect = { voice = it; prefs.voice = it; onVoiceOrModelChanged() }
                 )
+                Spacer(Modifier.height(14.dp))
+                Text("ভাষা", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                ChipRow(
+                    options = listOf("bn", "en", "auto"),
+                    selected = language,
+                    onSelect = { language = it; prefs.language = it; markSaved() },
+                    labelMapper = { l ->
+                        when (l) {
+                            "bn" -> "বাংলা"
+                            "en" -> "English"
+                            else -> "অটো"
+                        }
+                    }
+                )
             }
+
+            Spacer(Modifier.height(14.dp))
 
             // S3 — voice/model বদলালে চলতি সেশনে প্রয়োগের প্রম্পট। সেশন না
             // চললে এই কার্ড আসে না; তখন "পরের সেশনে প্রযোজ্য হবে" নোটই দেখায়।
@@ -321,7 +391,7 @@ fun SettingsScreen(
                     Text(
                         "এখনই নতুন সেশনে প্রয়োগ করব? হ্যাঁ চাপলে চলতি সেশন বন্ধ হয়ে " +
                             "নতুন কণ্ঠ/মডেল দিয়ে আবার শুরু হবে।",
-                        color = TextPrimary.copy(alpha = 0.85f), fontSize = 12.sp, lineHeight = 17.sp
+                        color = TextPrimary.copy(alpha = 0.85f), fontSize = 14.sp, lineHeight = 17.sp
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -332,24 +402,6 @@ fun SettingsScreen(
                         SmallAction("পরে") { showApplyPrompt = false }
                     }
                 }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            // ---------- Language
-            SectionCard(title = "ভাষা", icon = SaathiIcons.Globe) {
-                ChipRow(
-                    options = listOf("bn", "en", "auto"),
-                    selected = language,
-                    onSelect = { language = it; prefs.language = it; markSaved() },
-                    labelMapper = { l ->
-                        when (l) {
-                            "bn" -> "বাংলা"
-                            "en" -> "English"
-                            else -> "অটো"
-                        }
-                    }
-                )
             }
 
             Spacer(Modifier.height(14.dp))
@@ -366,7 +418,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(150.dp),
-                    placeholder = { Text("সাথী কেমন হবে, কীভাবে কথা বলবে…", color = TextMuted, fontSize = 13.sp) },
+                    placeholder = { Text("সাথী কেমন হবে, কীভাবে কথা বলবে…", color = TextMuted, fontSize = 14.sp) },
                     shape = RoundedCornerShape(16.dp),
                     colors = fieldColors()
                 )
@@ -374,7 +426,7 @@ fun SettingsScreen(
                 Text(
                     "রিসেট করো",
                     color = Aqua,
-                    fontSize = 11.5.sp,
+                    fontSize = 14.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Aqua.copy(alpha = 0.12f))
@@ -389,7 +441,7 @@ fun SettingsScreen(
             SectionCard(title = "রঙের ছোঁয়া", icon = SaathiIcons.Palette) {
                 Text(
                     "যেকোনো থিমের ওপর একটা রঙ চাপিয়ে দাও — অরব, বাটন, গ্লো সব একসাথে বদলে যাবে।",
-                    color = TextMuted, fontSize = 10.5.sp, lineHeight = 15.sp
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 15.sp
                 )
                 Spacer(Modifier.height(12.dp))
                 AccentSwatches(
@@ -397,6 +449,7 @@ fun SettingsScreen(
                     onPick = {
                         prefs.accentOverride = it
                         onAccentChanged(it)
+                        markSaved()
                     }
                 )
             }
@@ -420,7 +473,7 @@ fun SettingsScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(theme.name, color = com.saathi.ai.ui.theme.jimi.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${theme.bangla} · ${com.saathi.ai.ui.theme.JimiThemes.all.size}টি থিম উপলব্ধ", color = com.saathi.ai.ui.theme.jimi.textMuted, fontSize = 10.5.sp)
+                        Text("${theme.bangla} · ${com.saathi.ai.ui.theme.JimiThemes.all.size}টি থিম উপলব্ধ", color = com.saathi.ai.ui.theme.jimi.textMuted, fontSize = 14.sp)
                     }
                     SmallAction("বদলাও") { onOpenThemes() }
                 }
@@ -433,6 +486,7 @@ fun SettingsScreen(
                     checked = prefs.hotwordEnabled,
                     onChange = {
                         prefs.hotwordEnabled = it
+                        markSaved()
                         val ctx = context
                         if (it) HotwordService.start(ctx) else HotwordService.stop(ctx)
                     }
@@ -443,6 +497,7 @@ fun SettingsScreen(
                     subtitle = "কাজ করার সময় ছোট গোল আইকনে নেমে সবসময় হাতের কাছে থাকবে",
                     checked = prefs.bubbleEnabled,
                     onChange = {
+                        markSaved()
                         if (!it) {
                             prefs.bubbleEnabled = false
                             BubbleService.hide(context)
@@ -488,7 +543,7 @@ fun SettingsScreen(
                     "ডিজিটাল অ্যাসিস্ট্যান্ট বানাতে: Settings → Apps → Default apps → Digital assistant app → Jimi। " +
                         "এরপর হোম বাটন চেপে ধরে বা পাওয়ার বাটন চেপে ধরে Jimi ডাকতে পারবে। Quick Settings-এ Jimi টাইলও যোগ করা যায়।",
                     color = com.saathi.ai.ui.theme.jimi.textMuted,
-                    fontSize = 10.sp,
+                    fontSize = 14.sp,
                     lineHeight = 15.sp
                 )
             }
@@ -498,7 +553,7 @@ fun SettingsScreen(
                     text = if (memory.isBlank()) "এখনো কিছু মনে নেই। কথা বলার সময় Jimi নিজেই মনে রাখার মতো তথ্য সেভ করবে।"
                     else memory,
                     color = if (memory.isBlank()) TextMuted else TextPrimary.copy(alpha = 0.85f),
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     lineHeight = 18.sp
                 )
                 if (memory.isNotBlank()) {
@@ -506,19 +561,138 @@ fun SettingsScreen(
                     SmallAction("সব ভুলে যাও") {
                         prefs.forgetAll()
                         memory = ""
+                        markSaved("মেমরি মুছে ফেলা হয়েছে")
                     }
                 }
             }
 
+            // ---------- লোকেশন সেভ (v6 Wave 2)
+            SectionCard(title = "লোকেশন সেভ", icon = SaathiIcons.Globe) {
+                Text(
+                    "এখন যেখানে আছো, সেটা একটা নাম দিয়ে সেভ করো — পরে «বাসায় যাও» বললেই Jimi চিনবে। " +
+                        "লোকেশন শুধু তুমি চাইলেই নেওয়া হয়, ফোনের বাইরে পাঠানো হয় না।",
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = placeName,
+                    onValueChange = { placeName = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("জায়গার নাম — যেমন বাসা, অফিস", color = TextMuted, fontSize = 14.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = fieldColors()
+                )
+                Spacer(Modifier.height(10.dp))
+                SmallAction("বর্তমান লোকেশন সেভ করো") {
+                    if (placeName.isBlank()) {
+                        placeStatus = "আগে জায়গাটার নাম লেখো।"
+                    } else {
+                        val name = placeName
+                        placeStatus = "লোকেশন খুঁজছি…"
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                com.saathi.ai.access.LocationTools(context).saveCurrentLocation(name)
+                            }
+                            placeStatus = result
+                            markSaved()
+                            placeName = ""
+                            savedPlaces = withContext(Dispatchers.IO) {
+                                runCatching { com.saathi.ai.data.MemoryStore(context).locations() }
+                                    .getOrDefault(emptyList())
+                            }
+                        }
+                    }
+                }
+                if (placeStatus.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(placeStatus, color = TextPrimary.copy(alpha = 0.9f), fontSize = 14.sp, lineHeight = 20.sp)
+                }
+                if (savedPlaces.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("সেভ করা জায়গা", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    savedPlaces.forEach { place ->
+                        Text(
+                            "• ${place.key.removePrefix("লোকেশন:").trim()} — ${place.value}",
+                            color = TextPrimary.copy(alpha = 0.85f),
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // ---------- Accessibility স্ট্যাটাস (v6 Wave 2)
+            SectionCard(title = "Accessibility", icon = SaathiIcons.Accessibility) {
+                Text(
+                    if (a11yOn) "চালু আছে — Jimi স্ক্রিনে ট্যাপ, স্ক্রল আর টাইপ করতে পারবে।"
+                    else "বন্ধ আছে — চালু না করলে Jimi অ্যাপে ট্যাপ/স্ক্রল করতে পারবে না।",
+                    color = TextPrimary.copy(alpha = 0.9f),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                SmallAction(if (a11yOn) "Accessibility সেটিংস খোলো" else "Accessibility চালু করো") {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // ---------- Default Assistant স্ট্যাটাস (v6 Wave 2 + Wave 4)
+            SectionCard(title = "ডিফল্ট অ্যাসিস্ট্যান্ট", icon = SaathiIcons.Robot) {
+                Text(
+                    // v6 Wave 4: AssistantSetup.statusText() — আসল ডিফল্টের
+                    // নামসহ ("Saathi ডিফল্ট অ্যাসিস্ট্যান্ট" / "ডিফল্ট
+                    // অ্যাসিস্ট্যান্ট: <নাম> — এখনো Jimi নয়")।
+                    assistantStatus,
+                    color = TextPrimary.copy(alpha = 0.9f),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallAction("ডিফল্ট অ্যাসিস্ট্যান্ট বানাও") {
+                        // v6 Wave 4: সিস্টেমের RoleManager ডায়ালগ খোলে;
+                        // সিদ্ধান্ত Android-এর — Jimi জোর করে সেট করতে
+                        // পারে না। ফল রিপোর্টে দেখায়, স্ট্যাটাস আবার পড়ে।
+                        run("ডিফল্ট অ্যাসিস্ট্যান্ট") {
+                            com.saathi.ai.assist.AssistantSetup.requestDefaultAssistant(context)
+                        }
+                        assistantRefreshTick++
+                    }
+                    SmallAction("সেটিংসে খোলো") {
+                        com.saathi.ai.assist.AssistantSetup.openAssistantSettings(context)
+                    }
+                }
+                if (!assistantOn) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "ডায়ালগে Jimi বেছে নিলে হোম বাটন চেপে ধরলেই Jimi ডাকতে পারবে।",
+                        color = TextMuted,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
             // ------------------------------------------------ deep power: root + terminal
             SectionCard(title = "রুট ও টার্মিনাল", icon = SaathiIcons.Root) {
-                Text(deepInfo, color = TextMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                Text(deepInfo, color = TextMuted, fontSize = 14.sp, lineHeight = 16.sp)
                 Spacer(Modifier.height(10.dp))
                 ToggleRow(
                     title = "রুট (su) ব্যবহার করো",
                     subtitle = "অনুমতিতে কাজ আটকালে Jimi রুট দিয়ে সেই কাজ শেষ করার চেষ্টা করবে",
                     checked = prefs.rootMode,
-                    onChange = { prefs.rootMode = it }
+                    onChange = { prefs.rootMode = it; markSaved() }
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -540,7 +714,7 @@ fun SettingsScreen(
                     "Termux-এ কমান্ড চালাতে হলে Termux-এর ফাইল ~/.termux/termux.properties-এ " +
                         "allow-external-apps=true থাকতে হবে। না থাকলে Jimi রুট থাকলে নিজেই ঠিক করে নেয়, " +
                         "নয়তো তোমাকে একবার মাত্র Termux খুলে সেটিং করতে বলে।",
-                    color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 15.sp
                 )
             }
 
@@ -550,7 +724,7 @@ fun SettingsScreen(
                     title = "ব্যাকগ্রাউন্ডে কাজ চালিয়ে যাক",
                     subtitle = "বড় কাজ টু-ডু লিস্টে ভেঙে অ্যাপ বন্ধ থাকলেও চলবে, শেষ হলে টিক পড়বে",
                     checked = prefs.backgroundTasks,
-                    onChange = { prefs.backgroundTasks = it }
+                    onChange = { prefs.backgroundTasks = it; markSaved() }
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -583,7 +757,7 @@ fun SettingsScreen(
                 Text(
                     "«১০ মিনিট ধরে কাজ করো» বললে Jimi ওই সময় ধরে লক্ষ্য নিয়ে খাটবে — " +
                         "মাঝে স্ক্রিন বন্ধ করলেও থামবে না।",
-                    color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 15.sp
                 )
             }
 
@@ -601,7 +775,7 @@ fun SettingsScreen(
                     }
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("কতক্ষণ চুপ থাকলে পার্ক হবে", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("কতক্ষণ চুপ থাকলে পার্ক হবে", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     listOf(30, 60, 120, 300, 0).forEach { sec ->
@@ -617,13 +791,13 @@ fun SettingsScreen(
                                     if (on) jimi.secondary.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.10f),
                                     RoundedCornerShape(50)
                                 )
-                                .clickable { prefs.idleParkSeconds = sec }
+                                .clickable { prefs.idleParkSeconds = sec; markSaved() }
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 if (sec == 0) "কখনো না" else "$sec সে.",
                                 color = if (on) TextPrimary else TextMuted,
-                                fontSize = 11.sp
+                                fontSize = 14.sp
                             )
                         }
                     }
@@ -631,13 +805,13 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "পার্ক অবস্থায় শুধু মাইকের শক্তি মাপা হয় — অডিও কোথাও পাঠানো হয় না।",
-                    color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 15.sp
                 )
             }
 
             // ------------------------------------------------ bubble look
             SectionCard(title = "বাবল", icon = SaathiIcons.Bubble) {
-                Text("চেহারা", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("চেহারা", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("pill" to "গোলক + লেখা", "orb" to "শুধু গোলক").forEach { (id, label) ->
@@ -651,10 +825,10 @@ fun SettingsScreen(
                                     if (on) jimi.secondary.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.10f),
                                     RoundedCornerShape(50)
                                 )
-                                .clickable { prefs.bubbleStyle = id }
+                                .clickable { prefs.bubbleStyle = id; markSaved() }
                                 .padding(horizontal = 13.dp, vertical = 8.dp)
                         ) {
-                            Text(label, color = if (on) TextPrimary else TextMuted, fontSize = 11.sp)
+                            Text(label, color = if (on) TextPrimary else TextMuted, fontSize = 14.sp)
                         }
                     }
                 }
@@ -669,6 +843,7 @@ fun SettingsScreen(
                     SmallAction("অবস্থান রিসেট") {
                         prefs.bubbleX = -1
                         prefs.bubbleY = -1
+                        markSaved()
                         "বাবল আবার ডিফল্ট জায়গায় চলে যাবে"
                     }
                 }
@@ -676,7 +851,7 @@ fun SettingsScreen(
                 Text(
                     "অ্যাপ খোলা থাকলে বাবল নিজেই লুকায়, ব্যাকগ্রাউন্ডে কাজ শুরু হলে নিজেই ফিরে আসে। " +
                         "Jimi যা বলছে সেই লেখা বাবলের ভিতরেই নিচ থেকে উপরে উঠতে থাকে।",
-                    color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 15.sp
                 )
             }
 
@@ -686,7 +861,7 @@ fun SettingsScreen(
                     title = "স্ক্রিনশট তুলে দেখে কাজ করো",
                     subtitle = "স্ক্রিন শেয়ার চালু না করেও Jimi স্ক্রিন দেখে, কোন অপশন কোথায় বের করে ট্যাপ করে",
                     checked = prefs.visionMode,
-                    onChange = { prefs.visionMode = it }
+                    onChange = { prefs.visionMode = it; markSaved() }
                 )
                 Spacer(Modifier.height(12.dp))
                 SmallAction("এখনই স্ক্রিনশট নিয়ে দেখাও") {
@@ -696,7 +871,7 @@ fun SettingsScreen(
                 Text(
                     "ছবি দেখা শেষ হলে তা মুছে ফেলা হয় — শুধু বর্ণনা থেকে যায়। " +
                         "FLAG_SECURE অ্যাপ (ব্যাংকিং/ড্রম) স্ক্রিনশট দেয় না, তখন Jimi অ্যাক্সেসিবিলিটি ট্রি পড়ে কাজ চালায়।",
-                    color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 15.sp
                 )
             }
 
@@ -710,7 +885,7 @@ fun SettingsScreen(
                 Text(
                     "ব্যাটারি, তাপ, স্টোরেজ, র‍্যাম, নেটওয়ার্ক, অনুমতি, API — সব মেপে বলে, " +
                         "এবং যা সম্ভব নিজেই ঠিক করে।",
-                    color = TextMuted, fontSize = 10.sp, lineHeight = 15.sp
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 15.sp
                 )
             }
 
@@ -726,7 +901,7 @@ fun SettingsScreen(
                     title = "অটোপাইলট (নিজে কাজ শেষ করবে)",
                     subtitle = "লম্বা কাজে Jimi নিজেই ধাপে ধাপে শেষ করবে, বারবার জিজ্ঞেস করবে না",
                     checked = prefs.autopilotEnabled,
-                    onChange = { prefs.autopilotEnabled = it }
+                    onChange = { prefs.autopilotEnabled = it; markSaved() }
                 )
                 Spacer(Modifier.height(10.dp))
                 ToggleRow(
@@ -750,14 +925,14 @@ fun SettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(SaathiIcons.Robot, null, tint = jimi.secondary, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("জিমির রিপোর্ট", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("জিমির রিপোর্ট", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.weight(1f))
                         Box(Modifier.clickable { report = "" }.padding(3.dp)) {
                             Icon(SaathiIcons.Close, null, tint = TextMuted, modifier = Modifier.size(12.dp))
                         }
                     }
                     Spacer(Modifier.height(7.dp))
-                    Text(report, color = TextPrimary.copy(alpha = 0.9f), fontSize = 11.sp, lineHeight = 16.sp)
+                    Text(report, color = TextPrimary.copy(alpha = 0.9f), fontSize = 14.sp, lineHeight = 16.sp)
                 }
             }
 
@@ -777,14 +952,14 @@ fun SettingsScreen(
                 ) {
                     Icon(SaathiIcons.Check, null, tint = Aqua, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(savedMessage, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(savedMessage, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
                 Spacer(Modifier.height(10.dp))
             }
             Text(
                 "বদলালেই সঙ্গে সঙ্গে সেভ হয় — আলাদা করে সেভ করতে হয় না।",
                 color = TextMuted.copy(alpha = 0.7f),
-                fontSize = 10.5.sp
+                fontSize = 14.sp
             )
             Spacer(Modifier.height(26.dp))
         }
@@ -824,7 +999,7 @@ private fun SmallAction(label: String, onClick: () -> Unit) {
             .clickable { onClick() }
             .padding(horizontal = 14.dp, vertical = 9.dp)
     ) {
-        Text(label, color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -890,7 +1065,7 @@ private fun ChipRow(
                 Text(
                     text = labelMapper(option),
                     color = if (isSelected) Color.White else TextMuted,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                 )
             }
@@ -914,9 +1089,9 @@ private fun ToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = TextMuted, fontSize = 10.5.sp, lineHeight = 14.sp)
+            Text(subtitle, color = TextMuted, fontSize = 14.sp, lineHeight = 14.sp)
         }
         Spacer(Modifier.width(10.dp))
         Switch(
@@ -982,7 +1157,7 @@ private fun ProfileHero(
             Spacer(Modifier.height(3.dp))
             Text(
                 "$model  ·  কণ্ঠ $voice",
-                color = p.textMuted, fontSize = 10.5.sp, maxLines = 1
+                color = p.textMuted, fontSize = 14.sp, maxLines = 1
             )
         }
         Text("›", color = p.textMuted, fontSize = 22.sp)
@@ -1037,7 +1212,7 @@ private fun AccentSwatches(selected: Int, onPick: (Int) -> Unit) {
             Text(
                 "থিমের নিজের রঙ",
                 color = if (selected < 0) Color.White else TextMuted,
-                fontSize = 11.sp
+                fontSize = 14.sp
             )
         }
     }

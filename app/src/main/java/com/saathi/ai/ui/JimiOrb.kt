@@ -4,7 +4,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -298,5 +300,247 @@ private fun DrawScope.drawSatellites(
             radius = r * 0.013f,
             center = Offset(cx + cos(a) * orbit, cy + sin(a) * orbit)
         )
+    }
+}
+
+// ---------------------------------------------------------------- doll orb
+// v6 Wave 2: Jimi-র পুতুল-মুখ। কোনো ছবি/বিটম্যাপ নয় — Canvas-এ আঁকা গোল মুখ,
+// চোখ, ভ্রু, হাসি, গালের গোলাপি আভা। expression state অনুযায়ী বদলায়:
+//  • SPEAKING — মুখ খোলে/বন্ধ হয় mic level অনুযায়ী
+//  • LISTENING — চোখ বড় হয়, ভ্রু ওপরে ওঠে
+//  • THINKING / CONNECTING / RECONNECTING — চোখ এদিক-ওদিক ঘোরে
+//  • ERROR — চোখ আধা-বন্ধ, মুখ উল্টো (frown)
+//  • IDLE / ENDED — শুধু breathe + blink, আর কিছু চলে না (হালকা রাখার জন্য
+//    চোখ-ঘোরার loop শুধু thinking-এই চালু হয়)
+
+private val DollSkinLight = Color(0xFFFFE7C4)
+private val DollSkin = Color(0xFFF6BE8C)
+private val DollHair = Color(0xFF4A2C1A)
+private val DollBlush = Color(0xFFFF9FB2)
+private val DollEyeDark = Color(0xFF2B1A12)
+private val DollMouthDark = Color(0xFF8E3B2F)
+
+@Composable
+fun DollOrb(
+    phase: Phase,
+    level: Float,
+    modifier: Modifier = Modifier,
+    intensity: Float = 1f
+) {
+    val p = jimi
+
+    // Breathe + blink: সবসময় চলে, একটাই সস্তা infinite transition।
+    val t = rememberInfiniteTransition(label = "doll")
+    val breathe by t.animateFloat(
+        0.98f, 1.02f,
+        infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Reverse),
+        label = "breathe"
+    )
+    // পলক: ~৪.২ সেকেন্ডে একবার, মাত্র ~১৫০ মিলিসেকেন্ড বন্ধ থাকে।
+    val blink by t.animateFloat(
+        1f, 1f,
+        infiniteRepeatable(
+            keyframes {
+                durationMillis = 4200
+                1f at 0
+                1f at 3600
+                0.08f at 3750
+                1f at 3900
+                1f at 4200
+            }
+        ),
+        label = "blink"
+    )
+
+    // চোখ ঘোরা: শুধু ভাবার সময় চালু হয়, নইলে থেমে থাকে (IDLE হালকা)।
+    val thinking = phase == Phase.THINKING ||
+        phase == Phase.CONNECTING || phase == Phase.RECONNECTING
+    val lookAnim = remember { Animatable(0f) }
+    LaunchedEffect(thinking) {
+        if (!thinking) {
+            lookAnim.snapTo(0f)
+            return@LaunchedEffect
+        }
+        while (true) {
+            lookAnim.animateTo(1f, tween(900))
+            lookAnim.animateTo(-1f, tween(900))
+        }
+    }
+
+    val eyeScale by animateFloatAsState(
+        targetValue = if (phase == Phase.LISTENING) 1.22f else 1f,
+        animationSpec = tween(250),
+        label = "eyeScale"
+    )
+    val browLift by animateFloatAsState(
+        targetValue = if (phase == Phase.LISTENING) 1f else 0f,
+        animationSpec = tween(250),
+        label = "browLift"
+    )
+    val mouthOpen by animateFloatAsState(
+        targetValue = if (phase == Phase.SPEAKING) level.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(120),
+        label = "mouthOpen"
+    )
+    // ERROR-তে চোখ আধা-বন্ধ থাকে।
+    val eyeOpen = if (phase == Phase.ERROR) minOf(blink, 0.55f) else blink
+    val glowAmp = intensity.coerceIn(0.2f, 2f)
+
+    Box(modifier) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val r = size.minDimension / 2f * 0.92f
+            val fr = r * 0.86f * breathe // face radius
+
+            // বাইরের হালকা আভা (থিমের রঙে)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to p.glowA.copy(alpha = 0.20f * glowAmp + 0.06f),
+                    1f to Color.Transparent,
+                    center = Offset(cx, cy),
+                    radius = r * 1.12f
+                ),
+                radius = r * 1.12f,
+                center = Offset(cx, cy)
+            )
+
+            // মুখ
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to DollSkinLight,
+                    1f to DollSkin,
+                    center = Offset(cx - fr * 0.25f, cy - fr * 0.30f),
+                    radius = fr * 1.6f
+                ),
+                radius = fr, center = Offset(cx, cy)
+            )
+
+            // চুল: ওপরের ঢাকনা + কপালের দিকে হালকা বাঁকা fringe
+            val hair = Path().apply {
+                moveTo(cx - fr, cy - fr * 0.05f)
+                cubicTo(
+                    cx - fr * 0.9f, cy - fr * 1.05f,
+                    cx + fr * 0.9f, cy - fr * 1.05f,
+                    cx + fr, cy - fr * 0.05f
+                )
+                cubicTo(
+                    cx + fr * 0.55f, cy - fr * 0.42f,
+                    cx - fr * 0.55f, cy - fr * 0.42f,
+                    cx - fr, cy - fr * 0.05f
+                )
+                close()
+            }
+            drawPath(hair, DollHair)
+            // পাশের চুলের গোছা
+            drawCircle(DollHair, fr * 0.11f, Offset(cx - fr * 0.94f, cy + fr * 0.12f))
+            drawCircle(DollHair, fr * 0.11f, Offset(cx + fr * 0.94f, cy + fr * 0.12f))
+
+            // গালের গোলাপি আভা
+            drawCircle(DollBlush.copy(alpha = 0.55f), fr * 0.10f, Offset(cx - fr * 0.46f, cy + fr * 0.20f))
+            drawCircle(DollBlush.copy(alpha = 0.55f), fr * 0.10f, Offset(cx + fr * 0.46f, cy + fr * 0.20f))
+
+            val lookX = lookAnim.value * fr * 0.045f
+            val eyeY = cy - fr * 0.02f
+            val browY = cy - fr * 0.24f - browLift * fr * 0.05f
+
+            // ভ্রু
+            for (side in listOf(-1f, 1f)) {
+                val bx = cx + side * fr * 0.30f
+                drawArc(
+                    color = DollHair,
+                    startAngle = 200f, sweepAngle = 140f, useCenter = false,
+                    topLeft = Offset(bx - fr * 0.11f, browY - fr * 0.07f),
+                    size = Size(fr * 0.22f, fr * 0.14f),
+                    style = Stroke(width = fr * 0.035f)
+                )
+            }
+
+            // চোখ: সাদা + মণি + আলোর বিন্দু; পলকে উচ্চতা কমে
+            for (side in listOf(-1f, 1f)) {
+                val ex = cx + side * fr * 0.30f
+                drawOval(
+                    color = Color.White,
+                    topLeft = Offset(ex - fr * 0.13f, eyeY - fr * 0.15f * eyeScale * eyeOpen),
+                    size = Size(fr * 0.26f, fr * 0.30f * eyeScale * eyeOpen)
+                )
+                if (eyeOpen > 0.25f) {
+                    drawCircle(
+                        color = DollEyeDark,
+                        radius = fr * 0.065f * eyeScale,
+                        center = Offset(ex + lookX, eyeY + fr * 0.01f)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = fr * 0.022f,
+                        center = Offset(ex + lookX - fr * 0.025f, eyeY - fr * 0.025f)
+                    )
+                }
+            }
+
+            // নাক: ছোট বিন্দু
+            drawCircle(DollSkin.copy(alpha = 0.9f), fr * 0.018f, Offset(cx, cy + fr * 0.14f))
+
+            // মুখ
+            val mouthY = cy + fr * 0.32f
+            when {
+                phase == Phase.ERROR -> {
+                    // উল্টো হাসি (frown)
+                    drawArc(
+                        color = DollMouthDark,
+                        startAngle = 195f, sweepAngle = 150f, useCenter = false,
+                        topLeft = Offset(cx - fr * 0.13f, mouthY - fr * 0.06f),
+                        size = Size(fr * 0.26f, fr * 0.16f),
+                        style = Stroke(width = fr * 0.035f)
+                    )
+                }
+                phase == Phase.THINKING -> {
+                    // ভাবনার সময় ছোট সোজা দাগ
+                    drawLine(
+                        color = DollMouthDark,
+                        start = Offset(cx - fr * 0.07f, mouthY),
+                        end = Offset(cx + fr * 0.07f, mouthY),
+                        strokeWidth = fr * 0.035f
+                    )
+                }
+                mouthOpen > 0.05f -> {
+                    // কথা বলার সময় খোলা মুখ — level অনুযায়ী বড়/ছোট হয়
+                    drawOval(
+                        color = DollMouthDark,
+                        topLeft = Offset(
+                            cx - fr * 0.09f,
+                            mouthY - fr * (0.03f + 0.11f * mouthOpen)
+                        ),
+                        size = Size(fr * 0.18f, fr * (0.06f + 0.22f * mouthOpen))
+                    )
+                }
+                else -> {
+                    // হাসি
+                    drawArc(
+                        color = DollMouthDark,
+                        startAngle = 15f, sweepAngle = 150f, useCenter = false,
+                        topLeft = Offset(cx - fr * 0.14f, mouthY - fr * 0.10f),
+                        size = Size(fr * 0.28f, fr * 0.20f),
+                        style = Stroke(width = fr * 0.035f)
+                    )
+                }
+            }
+
+            // ERROR-তে হালকা লাল আভা
+            if (phase == Phase.ERROR) {
+                drawCircle(
+                    color = Color(0xFFFF6B81).copy(alpha = 0.16f),
+                    radius = fr, center = Offset(cx, cy)
+                )
+            }
+
+            // কাচের কিনারা
+            drawCircle(
+                color = Color.White.copy(alpha = 0.28f),
+                radius = fr,
+                center = Offset(cx, cy),
+                style = Stroke(width = fr * 0.03f)
+            )
+        }
     }
 }

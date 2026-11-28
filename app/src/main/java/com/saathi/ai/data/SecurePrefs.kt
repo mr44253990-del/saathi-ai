@@ -207,8 +207,14 @@ class SecurePrefs(private val contextRef: Context) {
     private val store by lazy { MemoryStore(contextRef) }
 
     /** Jimi's memory: "key -> fact" pairs the model asked us to remember. */
-    fun remember(key: String, value: String) {
-        store.remember(key, value)
+    /**
+     * v6 Wave 4 (N5): kind আগে ফেলে দেওয়া হতো — সব মেমরি "fact" হয়ে
+     * যেত, MemoryStore.promptBlock()-এর পছন্দ/জায়গা অগ্রাধিকার কখনো
+     * কাজ করত না। অচেনা kind এলে "fact"-এ নামে।
+     */
+    fun remember(key: String, value: String, kind: String = "fact") {
+        val k = kind.lowercase().trim()
+        store.remember(key, value, if (k in setOf("fact", "preference", "location", "learned")) k else "fact")
     }
 
     fun recall(): String =
@@ -218,17 +224,48 @@ class SecurePrefs(private val contextRef: Context) {
         store.forgetAll()
     }
 
+    /** BCP-47 কোড, Live API-র `speechConfig.languageCode`-এ যায়। */
+    fun languageCodeBcp47(): String = when (language) {
+        "bn" -> "bn-IN"
+        "en" -> "en-US"
+        else -> "" // auto — ফিল্ড পাঠানো হয় না, মডেল নিজে ঠিক করে
+    }
+
+    /**
+     * v6 Wave 1 — compression-পরবর্তী re-inject লাইন। সার্ভার compression-এর
+     * কোনো ইভেন্ট পাঠায় না বলে LiveSessionService turn গুনে (প্রতি ২০ turn)
+     * এই লাইনটা [com.saathi.ai.live.LiveClient.sendLanguageReminder] দিয়ে
+     * পাঠায়। সংক্ষিপ্ত রাখা হয়েছে — লম্বা persona আবার পাঠালে টোকেন
+     * নষ্ট হয় আর মডেলের উত্তর বদলে যায়।
+     */
+    fun languageLockReminder(): String =
+        "মনে রাখো: তুমি শুধু বাংলায় কথা বলবে, কখনো ইংরেজিতে বদলাবে না, " +
+            "কণ্ঠ সবসময় Aoede। এর উত্তর দিও না।"
+
     /** The full system instruction handed to Gemini Live at session start. */
     fun buildSystemPrompt(): String {
         val base = persona.ifBlank { DEFAULT_PERSONA }
+        // v6 Wave 1 — ভাষা-লক, প্রম্পটের একদম প্রথম লাইন।
+        // Root cause: আগে ভাষার নিয়ম ছিল persona-র মাঝে/শেষে, আর তা-ও
+        // শর্তসাপেক্ষ ("যদি না ব্যবহারকারী স্পষ্টভাবে অন্য ভাষায় উত্তর
+        // চায়") — compression-এ শুরুর অংশ ছাঁটাই হলে বা মডেল ইংরেজি
+        // শুনলে সেই শর্তসাপেক্ষ লাইন হারিয়ে যেত, আর মডেল ইংরেজিতে সরে
+        // যেত। এখন bn-তে কোনো ছাড় নেই: প্রথম লাইনেই নিঃশর্ত লক।
+        val lockLine = when (language) {
+            "bn" -> "তুমি শুধু বাংলায় কথা বলবে, কখনো ইংরেজিতে বদলাবে না, কণ্ঠ সবসময় Aoede।"
+            "en" -> "You will speak only in English, never switch to another language, voice always Aoede."
+            else -> "Reply in whatever language the user is speaking, voice always Aoede."
+        }
         val langRule = when (language) {
-            "bn" -> "\n\nসব সময় বাংলায় (Bangla) উত্তর দাও, যদি না ব্যবহারকারী স্পষ্টভাবে অন্য ভাষায় উত্তর চায়।"
+            "bn" -> "\n\nভাষার নিয়ম (নিঃশর্ত): ব্যবহারকারী ইংরেজিতে কথা বললেও, ইংরেজি লেখা " +
+                "দেখালেও বা ইংরেজিতে উত্তর চাইলেও তুমি বাংলায় উত্তর দেবে। ইংরেজি শব্দ শুধু " +
+                "তখনই ব্যবহার করবে যখন তার বাংলা প্রতিশব্দ নেই (যেমন অ্যাপের নাম, বাটনের লেখা)।"
             "en" -> "\n\nAlways reply in English unless the user clearly asks for another language."
             else -> "\n\nReply in whatever language the user is speaking."
         }
         val memoryRule = store.promptBlock()
         val guidesRule = "\n\n" + ToolRegistryGuide.TEXT
-        return base + langRule + guidesRule + memoryRule
+        return lockLine + "\n\n" + base + langRule + guidesRule + memoryRule
     }
 
     companion object {

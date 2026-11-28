@@ -91,7 +91,7 @@ class JimiBubble(private val context: Context) {
      */
     private var minimized = false
     val isMinimized: Boolean get() = minimized
-    private val lineHeight by lazy { dp(19) }
+    private val lineHeight by lazy { dp(22) }
     private val maxLines = 3
 
     val isShowing: Boolean get() = root != null
@@ -153,7 +153,9 @@ class JimiBubble(private val context: Context) {
         }
         minimizedLine = TextView(context).apply {
             setTextColor(0xFFB9C4E8.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            // v6 Wave 4 — 11sp → 14sp (v5-র ≥14sp নিয়ম): এক লাইনের marquee,
+            // তাই লেখা কাটে না — স্ক্রল করে দেখায়।
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             maxLines = 1
             isSingleLine = true
             ellipsize = android.text.TextUtils.TruncateAt.MARQUEE
@@ -385,7 +387,10 @@ class JimiBubble(private val context: Context) {
         val tv = TextView(context).apply {
             this.text = text.take(120)
             setTextColor(color)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            // v6 Wave 4 — 11sp → 14sp (v5-র ≥14sp নিয়ম)। প্যানেল না কাটার
+            // জন্য lineHeight 19dp → 22dp করা হয়েছে, তাই ৩ লাইন (66dp) +
+            // প্যাডিং (14dp) = 80dp প্যানেলে 14sp লেখা পুরো দেখায়।
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
@@ -488,16 +493,26 @@ class JimiBubble(private val context: Context) {
     // -------------------------------------------------------------------- orb
 
     /**
-     * The orb, drawn entirely with shaders — no bitmaps, no emoji.
+     * The orb, drawn entirely in code — no bitmaps, no emoji.
      *
-     * Layers, back to front: soft radial glow, a rotating sweep (the "thinking"
-     * motion), a level arc that follows the microphone, and a thin outer arc that is
-     * the to-do board progress. Phase decides the colour pair and the pulse speed.
+     * v6 Wave 2: the orb is now Jimi's doll face (same face as [DollOrb] in
+     * Compose, redrawn here for the overlay View): round face, hair cap,
+     * eyes, brows, smile, pink cheeks. Expression follows the phase —
+     * speaking opens the mouth with the mic level, listening widens the
+     * eyes, thinking moves the pupils side to side, and the eyes blink
+     * every ~4.2s. IDLE stays light: slow breathe + blink only.
+     *
+     * Layers, back to front: soft radial glow, a thin rotating sweep ring,
+     * the doll face, the microphone level arc and the to-do progress ring.
+     * Phase decides the colour pair and the pulse speed.
      */
     class OrbView(context: Context) : View(context) {
 
         private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
         private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val levelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -506,6 +521,38 @@ class JimiBubble(private val context: Context) {
         private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
+        }
+        // Doll-face paints.
+        private val facePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val hairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF4A2C1A.toInt()
+        }
+        private val blushPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x8CFF9FB2.toInt()
+        }
+        private val eyeWhitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+        }
+        private val pupilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF2B1A12.toInt()
+        }
+        private val mouthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF8E3B2F.toInt()
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val mouthFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF8E3B2F.toInt()
+        }
+        private val browPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF4A2C1A.toInt()
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x47FFFFFF
+            style = Paint.Style.STROKE
         }
         private val rect = RectF()
 
@@ -552,12 +599,12 @@ class JimiBubble(private val context: Context) {
         private var cachedSweepCy = Float.NaN
         private var cachedSweepA = 0
         private var cachedSweepB = 0
-        private var cachedCore: RadialGradient? = null
-        private var cachedCoreCx = Float.NaN
-        private var cachedCoreCy = Float.NaN
-        private var cachedCoreR = Float.NaN
-        private var cachedCoreA = 0
-        private var cachedCoreB = 0
+        // Doll face: skin gradient (light top-left → warm edge), keyed on the
+        // full radius like the old core gradient so a pulse never rebuilds it.
+        private var cachedFace: RadialGradient? = null
+        private var cachedFaceCx = Float.NaN
+        private var cachedFaceCy = Float.NaN
+        private var cachedFaceR = Float.NaN
         private val sweepMatrix = android.graphics.Matrix()
 
         fun setColors(a: Int, b: Int, accent: Int) {
@@ -565,9 +612,9 @@ class JimiBubble(private val context: Context) {
             colorB = b
             colorAccent = accent
             // colours changed: drop the cached gradients so they rebuild once
+            // (the doll face uses fixed skin tones, so it needs no rebuild)
             cachedGlowA = -1
             cachedSweepA = -1
-            cachedCoreA = -1
             invalidate()
         }
 
@@ -645,7 +692,8 @@ class JimiBubble(private val context: Context) {
             glowPaint.shader = cachedGlow
             canvas.drawCircle(cx, cy, r, glowPaint)
 
-            // rotating sweep — cached gradient; only the reused matrix rotates
+            // rotating sweep — cached gradient; only the reused matrix rotates.
+            // A thin ring now (stroke), so the doll face stays visible inside it.
             if (cachedSweep == null || cachedSweepCx != cx || cachedSweepCy != cy ||
                 cachedSweepA != colorA || cachedSweepB != colorB
             ) {
@@ -663,26 +711,27 @@ class JimiBubble(private val context: Context) {
             sweepMatrix.postRotate(spin * (if (phase == Phase.THINKING) 2f else 1f), cx, cy)
             cachedSweep?.setLocalMatrix(sweepMatrix)
             sweepPaint.shader = cachedSweep
+            sweepPaint.strokeWidth = r * 0.05f
             canvas.drawCircle(cx, cy, coreR * 0.86f, sweepPaint)
 
-            // core — cached gradient keyed on the full radius (not the pulsing one)
-            if (cachedCore == null || cachedCoreCx != cx - r * 0.25f || cachedCoreCy != cy - r * 0.3f ||
-                cachedCoreR != r || cachedCoreA != colorA || cachedCoreB != colorB
+            // doll face — cached skin gradient keyed on the full radius
+            val fr = coreR * 0.62f
+            if (cachedFace == null || cachedFaceCx != cx - r * 0.25f || cachedFaceCy != cy - r * 0.3f ||
+                cachedFaceR != r
             ) {
-                cachedCore = RadialGradient(
+                cachedFace = RadialGradient(
                     cx - r * 0.25f, cy - r * 0.3f, r,
-                    intArrayOf(Color.WHITE, colorB, colorA),
-                    floatArrayOf(0f, 0.45f, 1f),
+                    intArrayOf(0xFFFFE7C4.toInt(), 0xFFF6BE8C.toInt()),
+                    floatArrayOf(0f, 1f),
                     Shader.TileMode.CLAMP
                 )
-                cachedCoreCx = cx - r * 0.25f
-                cachedCoreCy = cy - r * 0.3f
-                cachedCoreR = r
-                cachedCoreA = colorA
-                cachedCoreB = colorB
+                cachedFaceCx = cx - r * 0.25f
+                cachedFaceCy = cy - r * 0.3f
+                cachedFaceR = r
             }
-            corePaint.shader = cachedCore
-            canvas.drawCircle(cx, cy, coreR * 0.62f, corePaint)
+            facePaint.shader = cachedFace
+            canvas.drawCircle(cx, cy, fr, facePaint)
+            drawDollFace(canvas, cx, cy, fr)
 
             // microphone level arc
             if (level > 0.02f) {
@@ -705,9 +754,116 @@ class JimiBubble(private val context: Context) {
             // error tint
             if (phase == Phase.ERROR) {
                 corePaint.shader = null
-                corePaint.color = withAlpha(0xFFFF5C7A.toInt(), 90)
-                canvas.drawCircle(cx, cy, coreR * 0.66f, corePaint)
+                corePaint.color = withAlpha(0xFFFF5C7A.toInt(), 40)
+                canvas.drawCircle(cx, cy, fr, corePaint)
             }
+        }
+
+        /** Blink: mostly open, ~150ms closed every ~4.2s (same timing as DollOrb). */
+        private fun blinkScale(): Float {
+            val t = android.os.SystemClock.elapsedRealtime() % 4200
+            return when {
+                t < 3600 -> 1f
+                t < 3750 -> 1f - (t - 3600) / 150f * 0.92f
+                t < 3900 -> 0.08f + (t - 3750) / 150f * 0.92f
+                else -> 1f
+            }
+        }
+
+        /**
+         * The doll face itself: hair cap, blush, brows, eyes (bigger while
+         * listening, pupils drifting while thinking, half-closed on error)
+         * and a mouth that opens with the mic level while speaking, smiles
+         * otherwise, goes flat while thinking and frowns on error.
+         */
+        private fun drawDollFace(canvas: Canvas, cx: Float, cy: Float, fr: Float) {
+            // hair cap with a curved fringe
+            val hair = android.graphics.Path().apply {
+                moveTo(cx - fr, cy - fr * 0.05f)
+                cubicTo(
+                    cx - fr * 0.9f, cy - fr * 1.05f,
+                    cx + fr * 0.9f, cy - fr * 1.05f,
+                    cx + fr, cy - fr * 0.05f
+                )
+                cubicTo(
+                    cx + fr * 0.55f, cy - fr * 0.42f,
+                    cx - fr * 0.55f, cy - fr * 0.42f,
+                    cx - fr, cy - fr * 0.05f
+                )
+                close()
+            }
+            canvas.drawPath(hair, hairPaint)
+            canvas.drawCircle(cx - fr * 0.94f, cy + fr * 0.12f, fr * 0.11f, hairPaint)
+            canvas.drawCircle(cx + fr * 0.94f, cy + fr * 0.12f, fr * 0.11f, hairPaint)
+
+            // cheeks
+            canvas.drawCircle(cx - fr * 0.46f, cy + fr * 0.20f, fr * 0.10f, blushPaint)
+            canvas.drawCircle(cx + fr * 0.46f, cy + fr * 0.20f, fr * 0.10f, blushPaint)
+
+            val eyeOpen = if (phase == Phase.ERROR) minOf(blinkScale(), 0.55f) else blinkScale()
+            val eyeScale = if (phase == Phase.LISTENING) 1.22f else 1f
+            // thinking: pupils drift side to side with the spin
+            val lookX = if (phase == Phase.THINKING) {
+                kotlin.math.sin(Math.toRadians(spin.toDouble() * 2.0)).toFloat() * fr * 0.045f
+            } else 0f
+            val eyeY = cy - fr * 0.02f
+            val browLift = if (phase == Phase.LISTENING) fr * 0.05f else 0f
+            val browY = cy - fr * 0.24f - browLift
+
+            mouthPaint.strokeWidth = fr * 0.035f
+            browPaint.strokeWidth = fr * 0.035f
+            for (side in floatArrayOf(-1f, 1f)) {
+                val ex = cx + side * fr * 0.30f
+                // brow arc
+                rect.set(
+                    ex - fr * 0.11f, browY - fr * 0.07f,
+                    ex + fr * 0.11f, browY + fr * 0.07f
+                )
+                canvas.drawArc(rect, 200f, 140f, false, browPaint)
+                // eye white, squashed by the blink
+                rect.set(
+                    ex - fr * 0.13f, eyeY - fr * 0.15f * eyeScale * eyeOpen,
+                    ex + fr * 0.13f, eyeY + fr * 0.15f * eyeScale * eyeOpen
+                )
+                canvas.drawOval(rect, eyeWhitePaint)
+                if (eyeOpen > 0.25f) {
+                    canvas.drawCircle(
+                        ex + lookX, eyeY + fr * 0.01f,
+                        fr * 0.065f * eyeScale, pupilPaint
+                    )
+                    canvas.drawCircle(
+                        ex + lookX - fr * 0.025f, eyeY - fr * 0.025f,
+                        fr * 0.022f, eyeWhitePaint
+                    )
+                }
+            }
+
+            // mouth
+            val mouthY = cy + fr * 0.32f
+            when {
+                phase == Phase.ERROR -> {
+                    rect.set(cx - fr * 0.13f, mouthY - fr * 0.06f, cx + fr * 0.13f, mouthY + fr * 0.10f)
+                    canvas.drawArc(rect, 195f, 150f, false, mouthPaint)
+                }
+                phase == Phase.THINKING -> {
+                    canvas.drawLine(cx - fr * 0.07f, mouthY, cx + fr * 0.07f, mouthY, mouthPaint)
+                }
+                phase == Phase.SPEAKING && level > 0.05f -> {
+                    rect.set(
+                        cx - fr * 0.09f, mouthY - fr * (0.03f + 0.11f * level),
+                        cx + fr * 0.09f, mouthY + fr * (0.03f + 0.11f * level)
+                    )
+                    canvas.drawOval(rect, mouthFillPaint)
+                }
+                else -> {
+                    rect.set(cx - fr * 0.14f, mouthY - fr * 0.10f, cx + fr * 0.14f, mouthY + fr * 0.10f)
+                    canvas.drawArc(rect, 15f, 150f, false, mouthPaint)
+                }
+            }
+
+            // thin glass rim
+            rimPaint.strokeWidth = fr * 0.03f
+            canvas.drawCircle(cx, cy, fr, rimPaint)
         }
 
         private fun withAlpha(color: Int, alpha: Int): Int =

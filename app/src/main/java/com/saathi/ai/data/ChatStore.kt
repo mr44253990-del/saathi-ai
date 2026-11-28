@@ -43,6 +43,15 @@ class ChatStore(context: Context) {
         }.getOrDefault(emptyList()).sortedByDescending { it.created }
     }
 
+    /**
+     * Starts a new chat: history only, empty from the first message.
+     *
+     * Saved memory is NOT touched — it lives in [MemoryStore] ("jimi_memory",
+     * a different SharedPreferences file), so a new chat never forgets the
+     * user's name, preferences, places or rules. The next session still gets
+     * them via [MemoryStore.promptBlock] at session start. [clearAll] below
+     * likewise deletes chats only, never memory.
+     */
     fun newChat(): Chat {
         val chat = Chat(
             id = System.currentTimeMillis().toString(36),
@@ -72,6 +81,7 @@ class ChatStore(context: Context) {
         save(chats().filterNot { it.id == chatId })
     }
 
+    /** Deletes every chat session. Saved memory ([MemoryStore]) is untouched. */
     fun clearAll() {
         prefs.edit().remove(KEY).apply()
     }

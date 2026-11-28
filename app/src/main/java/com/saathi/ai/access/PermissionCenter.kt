@@ -185,6 +185,12 @@ object PermissionCenter {
             )
         )
 
+        // v6 Wave 1 — টাইপিং: এটা আলাদা পারমিশন নয়, চেইনের ওপর নির্ভরশীল
+        // ক্ষমতা (Accessibility SET_TEXT → clipboard+paste → root/Shizuku
+        // input)। কোন ধাপটা আটকে আছে সেটাই এই সারিতে দেখায়, যাতে মডেল
+        // আর ব্যবহারকারী "টাইপ হচ্ছে না" শুনে অন্ধকারে না থাকে।
+        list.add(typingRow(context, a11y))
+
         // Battery optimisation — otherwise background tasks die silently.
         val ignoring = try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -324,6 +330,56 @@ object PermissionCenter {
     /** v5 Wave 3 — watchdog state: was the service on, then killed? */
     fun accessibilityLost(context: Context): Boolean =
         A11yWatchdog.lostWhileEnabled(context)
+
+    /**
+     * v6 Wave 1 — টাইপিং চেইনের অবস্থা এক সারিতে।
+     *
+     * চেইন: (ক) Accessibility ACTION_SET_TEXT → (খ) clipboard+paste →
+     * (গ) root/Shizuku `input text`। প্রথম ধাপের জন্য Accessibility-ই
+     * যথেষ্ট; তৃতীয় ধাপের জন্য রুট বা Shizuku লাগে। কোনো ধাপই না
+     * থাকলে (Accessibility বন্ধ, রুট/Shizuku নেই) টাইপিং পুরো আটকে যায় —
+     * তখন ঘর ট্যাপ করে দিতে বলাই একমাত্র পথ।
+     */
+    fun typingRow(context: Context, a11yOn: Boolean = JimiAccessibilityService.isEnabled()): Row {
+        val root = RootBridge.available()
+        val sh = ShizukuBridge.state(context)
+        val shizukuOk = sh == ShizukuBridge.State.READY_ADB || sh == ShizukuBridge.State.READY_ROOT
+        val level = when {
+            a11yOn -> Level.GRANTED
+            else -> Level.REQUIRED
+        }
+        val why = buildString {
+            append("ঘরে লেখা (TypingHelper চেইন): ")
+            append(if (a11yOn) "অ্যাক্সেসিবিলিটি টাইপ চালু" else "অ্যাক্সেসিবিলিটি বন্ধ — টাইপের প্রথম দুই ধাপ চলবে না")
+            append("; ")
+            append(if (root) "রুট আছে — শেষ ধাপের ব্যাকআপ আছে" else "রুট নেই")
+            append("; ")
+            append(if (shizukuOk) "Shizuku সংযুক্ত — শেষ ধাপের ব্যাকআপ আছে" else "Shizuku সংযুক্ত নয়")
+            append("। কিছু ঘর (ব্যাংকিং অ্যাপ, সিকিওর ফিল্ড) প্রথম ধাপ ব্লক করে — তখন পেস্ট/রুট পথ লাগে।")
+        }
+        return Row(
+            "typing", "টাইপিং (ঘরে লেখা)",
+            why, level, Need.CORE,
+            if (a11yOn) "ঘরে লেখা না গেলে: ঘরটা একবার ট্যাপ করে দাও, তারপর আবার বলো — " +
+                "TypingHelper নিজেই SET_TEXT → পেস্ট → রুট/Shizuku চেষ্টা করে, কোন ধাপে আটকাল সেটা বলে দেবে।"
+            else "সেটিংস → Accessibility → Downloaded services → Jimi → চালু করো — " +
+                "এটা ছাড়া কোনো ঘরে লেখা যাবে না। রুট/Shizuku থাকলে শেষ ধাপের ব্যাকআপ হিসেবে কাজে লাগে।",
+            true
+        )
+    }
+
+    /** টাইপিং কেন আটকে আছে — বাংলায় এক রিপোর্ট (মডেল/ব্যবহারকারীকে বলার জন্য)। */
+    fun typingCheck(context: Context): String {
+        val row = typingRow(context)
+        return buildString {
+            appendLine("টাইপিং: ${levelName(row.level)}")
+            appendLine(row.why)
+            appendLine("কী করতে হবে: ${row.steps}")
+            if (row.level != Level.GRANTED) {
+                append("সাময়িক উপায়: ঘরটা একবার নিজে ট্যাপ করে দাও — ফোকাস পেলে পেস্ট/রুট পথে লেখা যেতে পারে।")
+            }
+        }
+    }
 
     /** The "Accessibility বন্ধ হয়ে গেছে — আবার চালু করো" card, or null. */
     fun accessibilityLostCard(context: Context): Row? =
@@ -470,6 +526,17 @@ object PermissionCenter {
                 "termux" -> TerminalTools(context).enableTermuxExternalApps()
                 "apikey" -> "সেটিংস স্ক্রিনে গিয়ে API Key বসাও — কী ছাড়া মডেল কল সম্ভব নয়"
                 "root" -> "রুট অনুমতি Jimi নিজে নিতে পারে না — ফোন রুট করা থাকলে su ডায়ালগে Allow দিতে হবে"
+                // v6 Wave 1 — টাইপিং: মূল বাধা Accessibility; সেটা ঠিক
+                // হলে বাকি ধাপ TypingHelper নিজেই চেষ্টা করে।
+                "typing" -> {
+                    if (JimiAccessibilityService.isEnabled()) {
+                        "Accessibility চালু আছে — টাইপিং চেইন (SET_TEXT → পেস্ট → রুট/Shizuku) " +
+                            "প্রস্তুত। ঘরে লেখা না গেলে ঘরটা একবার ট্যাপ করে দাও, তারপর আবার বলো।\n" +
+                            typingCheck(context)
+                    } else {
+                        fix(context, "accessibility")
+                    }
+                }
                 else -> {
                     val row = rows(context).firstOrNull { it.id == id }
                     if (row == null) "অজানা অনুমতি: $id"

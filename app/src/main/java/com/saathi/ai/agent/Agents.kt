@@ -139,34 +139,180 @@ class BrowserAgent : Agent() {
     override fun work(req: AgentRequest, ctx: AgentContext, onStep: (String) -> Unit): AgentResult {
         val artifacts = mutableListOf<String>()
         val log = StringBuilder()
-        val g = req.goal
-        val url = Regex("(https?://\\S+|www\\.\\S+)", RegexOption.IGNORE_CASE).find(g)?.value
+        // v6 Wave 4 — মাল্টি-সাইট রেসিপি (আগে শুধু একটা URL খুলে লেখা পড়ত,
+        // মান তোলা/কপি/অন্য সাইটে পেস্ট/আগের ট্যাবে ফেরা কিছুই ছিল না):
+        //   A খোলা, browser_text দিয়ে যাচাই, মান তোলা, copy_text,
+        //   B খোলা নতুন ট্যাবে, browser_text দিয়ে যাচাই, ফর্ম থাকলে fill
+        //   ও আবার browser_text দিয়ে যাচাই, switchTab দিয়ে A-তে ফেরা,
+        //   আবার browser_text দিয়ে যাচাই। প্রতিটা ধাপের ফল blackboard
+        //   লাইনে — copied: / url: / tab: / form: — লেখা হয়;
+        //   Orchestrator.collectBlackboard() সেগুলোই পড়ে পরের ধাপে দেয়।
+        val hay = req.goal + "\n" + req.detail + "\n" +
+            req.blackboard.values.joinToString("\n")
+        val urls = extractUrls(hay)
+        val wantsFill = hay.contains("ফর্ম") || hay.contains("ভরাও") ||
+            hay.contains("পেস্ট") || hay.contains("fill", ignoreCase = true) ||
+            hay.contains("form", ignoreCase = true)
+        // আগের ধাপে কপি করা মান থাকলে সেটাই ব্যবহার হয় (A→B→A প্রবাহ)।
+        val carried = req.blackboard[BlackboardKeys.COPIED_TEXT]?.takeIf { it.isNotBlank() }
+        var failedStep = false
 
-        if (url != null) {
-            onStep("ব্রাউজার: $url খুলছি")
-            log.appendLine(WebBrowser.open(ctx.context, url))
+        /** একটা সাইট খুলে browser_text দিয়ে যাচাই করে লেখা ফেরত দেয়; ব্যর্থ হলে null। */
+        fun openAndVerify(url: String, label: String): String? {
+            onStep("ব্রাউজার: $label খুলছি")
+            log.appendLine(WebBrowser.newTab(ctx.context, url))
             req.spend(1)
-            if (!ctx.alive(req)) return AgentResult.partial(outOfBudget(req) ?: "আটকে: সময় শেষ", emptyList())
-            onStep("পেজের লেখা পড়ছি")
+            if (!ctx.alive(req)) return null
             val text = WebBrowser.text(ctx.context)
-            log.appendLine("পেজের লেখা: ${text.take(900)}")
             req.spend(1)
-            val shot = WebBrowser.shot(ctx.context)
-            if (shot.startsWith("সফল") || shot.contains(".png") || shot.contains(".jpg")) artifacts.add(shot)
-        } else {
-            onStep("ব্রাউজারে খুঁজছি: ${g.take(60)}")
-            val search = WebBrowser.search(ctx.context, g)
+            return if (text.isBlank() || text.startsWith("JS_ERROR:")) {
+                failedStep = true
+                log.appendLine("ব্যর্থ: $label খুললেও লেখা পড়া গেল না (browser_text খালি) — যাচাই ছাড়া এগোচ্ছি না")
+                null
+            } else {
+                log.appendLine("$label যাচাই হয়েছে — পেজের লেখা পড়া গেছে (${text.length} অক্ষর)")
+                log.appendLine("url: ${WebBrowser.currentUrl()}")
+                log.appendLine("tab: ${WebBrowser.currentTabId()}")
+                text
+            }
+        }
+
+        if (urls.isEmpty()) {
+            onStep("ব্রাউজারে খুঁজছি: ${req.goal.take(60)}")
+            val search = WebBrowser.search(ctx.context, req.goal)
             log.appendLine(search)
             req.spend(1)
-            log.appendLine("পেজের লেখা: ${WebBrowser.text(ctx.context).take(900)}")
+            val text = WebBrowser.text(ctx.context)
+            log.appendLine("পেজের লেখা: ${text.take(900)}")
+            val value = extractValue(text, req.goal)
+            if (value != null) {
+                SmartTools(ctx.context).copy(value)
+                log.appendLine("copied: $value")
+            }
+            log.appendLine("url: ${WebBrowser.currentUrl()}")
+            log.appendLine("tab: ${WebBrowser.currentTabId()}")
+        } else {
+            // ---- ধাপ ১: A খোলা + যাচাই + মান তোলা + কপি
+            val firstId: Int
+            val value: String?
+            val textA = openAndVerify(urls[0], "প্রথম সাইট (A)")
+            if (textA == null) {
+                return AgentResult.partial("আংশিক: প্রথম সাইট খুলে যাচাই করা যায়নি\n$log", emptyList())
+            }
+            firstId = WebBrowser.currentTabId()
+            value = carried ?: extractValue(textA, req.goal)
+            if (value == null) {
+                log.appendLine("নোট: A থেকে তোলার মতো মান পাওয়া যায়নি — কপি না করে এগোচ্ছি")
+            } else {
+                SmartTools(ctx.context).copy(value)
+                log.appendLine("কপি হয়েছে: ${value.take(120)}")
+                log.appendLine("copied: $value")
+            }
+            req.spend(1)
+            if (!ctx.alive(req)) return AgentResult.partial("আটকে: সময়/ধাপ শেষ (A-তেই)\n$log", emptyList())
+
+            if (urls.size >= 2) {
+                // ---- ধাপ ২: B খোলা (নতুন ট্যাব) + যাচাই
+                val textB = openAndVerify(urls[1], "দ্বিতীয় সাইট (B)")
+                if (textB == null) {
+                    return AgentResult.partial("আংশিক: দ্বিতীয় সাইট খুলে যাচাই করা যায়নি (A-র মান কপি আছে)\n$log", emptyList())
+                }
+                val secondId = WebBrowser.currentTabId()
+                // ---- ধাপ ৩: ফর্ম থাকলে তোলা মান বসানো + যাচাই
+                if (wantsFill && value != null) {
+                    onStep("B-তে ফর্ম ভরছি")
+                    val fields = WebBrowser.fields(ctx.context, 12)
+                    log.appendLine("B-র ঘর: $fields")
+                    val label = fillLabelFrom(req.goal, fields)
+                    val filled = WebBrowser.fill(ctx.context, label, value)
+                    log.appendLine(filled)
+                    req.spend(1)
+                    val after = WebBrowser.text(ctx.context)
+                    if (after.contains(value.take(30))) {
+                        log.appendLine("যাচাই হয়েছে — ভরা মান পেজের লেখায় দেখা যাচ্ছে")
+                        log.appendLine("form: $label=$value")
+                    } else {
+                        failedStep = true
+                        log.appendLine("যাচাই হয়নি — ফর্ম ভরার পর পেজে মানটা দেখা যাচ্ছে না, মিথ্যা বলব না")
+                    }
+                }
+                // ---- ধাপ ৪: আগের ট্যাবে (A) ফেরা + যাচাই
+                onStep("প্রথম ট্যাবে (A) ফিরছি")
+                log.appendLine(WebBrowser.switchTab(firstId))
+                req.spend(1)
+                val backText = WebBrowser.text(ctx.context)
+                if (backText.isBlank()) {
+                    failedStep = true
+                    log.appendLine("যাচাই হয়নি — A ট্যাবে ফিরে লেখা পড়া গেল না")
+                } else if (value != null && backText.contains(value.take(30))) {
+                    log.appendLine("যাচাই হয়েছে — A ট্যাবে ফিরে তোলা মান আবার দেখা যাচ্ছে")
+                } else {
+                    log.appendLine("A ট্যাবে ফেরা হয়েছে (লেখা পড়া গেছে)")
+                }
+                log.appendLine("tab: $firstId")
+                log.appendLine("url: ${WebBrowser.currentUrl()}")
+                log.appendLine("নোট: B ট্যাব ($secondId) খোলাই আছে — switchTab দিয়ে আবার যাওয়া যাবে")
+            } else {
+                // একটাই সাইট: খোলা + যাচাই + মান + স্ক্রিনশট (আগের আচরণ)।
+                onStep("পেজের লেখা পড়ছি")
+                log.appendLine("পেজের লেখা: ${textA.take(900)}")
+                val shot = WebBrowser.shot(ctx.context)
+                if (shot.startsWith("সফল") || shot.contains(".png") || shot.contains(".jpg")) artifacts.add(shot)
+            }
         }
         log.appendLine(WebBrowser.status(ctx.context))
         val body = log.toString()
-        return if (body.contains("ব্যর্থ") && !body.contains("সফল")) {
-            AgentResult.failed("ব্যর্থ: ব্রাউজার কাজ শেষ করতে পারেনি\n$body")
-        } else {
-            AgentResult.done("সফল: ব্রাউজারে কাজ হয়েছে\n$body", artifacts)
+        return when {
+            body.contains("ব্যর্থ") && !body.contains("সফল") && !body.contains("যাচাই হয়েছে") ->
+                AgentResult.failed("ব্যর্থ: ব্রাউজার কাজ শেষ করতে পারেনি\n$body")
+            failedStep -> AgentResult.partial("আংশিক: ব্রাউজার রেসিপির কিছু ধাপ যাচাই হয়নি\n$body", artifacts)
+            else -> AgentResult.done("সফল: ব্রাউজারে কাজ হয়েছে\n$body", artifacts)
         }
+    }
+
+    /** লক্ষ্য/বিবরণ/blackboard থেকে URL তোলা — ক্রম ধরে, ডুপ্লিকেট ছাড়া। */
+    private fun extractUrls(hay: String): List<String> {
+        val found = Regex("(https?://\\S+|www\\.\\S+)", RegexOption.IGNORE_CASE)
+            .findAll(hay)
+            .map { it.value.trimEnd('.', ',', ')', ']', '।') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .toList()
+        return found
+    }
+
+    /**
+     * পেজের লেখা থেকে চাওয়া মান তোলা: দাম/মূল্য চাইলে টাকার অঙ্কের লাইন,
+     * শিরোনাম চাইলে প্রথম লাইন, নইলে প্রথম অর্থবহ লাইন। কিছু না পেলে null —
+     * অনুমান করে মান বানানো হয় না।
+     */
+    private fun extractValue(text: String, goal: String): String? {
+        val lines = text.lines().map { it.trim() }
+            .filter { it.length >= 8 && !JUNK_LINE_STARTS.any { p -> it.startsWith(p, ignoreCase = true) } }
+        if (lines.isEmpty()) return null
+        val g = goal.lowercase()
+        val priceLine = if (g.contains("দাম") || g.contains("মূল্য") || g.contains("price")) {
+            lines.firstOrNull { it.contains("৳") || it.contains("টাকা") || it.contains("Tk") || it.contains("$") }
+        } else null
+        val picked = priceLine
+            ?: if (g.contains("শিরোনাম") || g.contains("title")) lines.firstOrNull()
+            else lines.firstOrNull { it.length >= 12 }
+            ?: lines.firstOrNull()
+        return picked?.take(200)
+    }
+
+    private val JUNK_LINE_STARTS = listOf(
+        "কুকি", "cookie", "লগইন", "login", "মেনু", "menu", "সার্চ", "search",
+        "হোম", "home", "স্কিপ", "skip", "বিজ্ঞাপন"
+    )
+
+    /** ফর্মের ঘরের নাম: লক্ষ্যে «…» ঘরে বলা থাকলে সেটা, নইলে প্রথম ঘর। */
+    private fun fillLabelFrom(goal: String, fields: String): String {
+        val quoted = Regex("«([^»]{1,60})»").find(goal)?.groupValues?.get(1)?.trim()
+        if (!quoted.isNullOrBlank()) return quoted
+        val first = fields.lines().firstOrNull { it.isNotBlank() && !it.startsWith("পেজে") }
+            ?.substringBefore(" [")?.trim()
+        return first?.takeIf { it.isNotBlank() } ?: "text"
     }
 }
 

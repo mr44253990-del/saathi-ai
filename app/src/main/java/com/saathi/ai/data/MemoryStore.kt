@@ -18,6 +18,13 @@ import java.util.Locale
  * The old implementation was a single newline-joined string, which made it
  * impossible to show, edit or delete individual memories. This is a small JSON
  * store with an id + timestamp per entry.
+ *
+ * Separation rule (v6 Wave 3): this store lives in its own SharedPreferences
+ * ("jimi_memory"), apart from chat history ("jimi_chats" in [ChatStore]).
+ * A new chat only empties history — it never touches saved memory. Memory
+ * reaches the model once per session, at session start, through
+ * [SecurePrefs.buildSystemPrompt] → [promptBlock]; mid-chat the model uses
+ * the `recall` / `memory_search` tools instead, never a re-injection per turn.
  */
 class MemoryStore(context: Context) {
 
@@ -121,14 +128,28 @@ class MemoryStore(context: Context) {
      *  • [query] given: only facts matching it (same substring scoring as
      *    MemorySearch — exact phrase, then word overlap), best first; the rest
      *    are left out for `recall` / `memory_search`.
-     *  • [query] null/blank: the most recent [maxFacts] facts.
-     * No-arg callers keep the old behaviour (recent 15).
+     *  • [query] null/blank (the session-start call from
+     *    [SecurePrefs.buildSystemPrompt]): the most recent facts, but the
+     *    newest preferences and saved places are always kept in — they are
+     *    durable (নাম/পছন্দ/ঠিকানা) and must not be crowded out by a run of
+     *    recent one-off facts. Each line carries its kind ([fact] / পছন্দ /
+     *    জায়গা / শেখা) so the model can weigh it.
+     * No-arg callers keep the old behaviour (recent 15, kind-balanced).
+     *
+     * Called once per session, never per turn — mid-chat memory comes from
+     * the `recall` tool, not from re-injecting this block.
      */
     fun promptBlock(query: String? = null, maxFacts: Int = MAX_PROMPT_FACTS): String {
         val facts = all()
         if (facts.isEmpty()) return ""
         val picked = if (query.isNullOrBlank()) {
-            facts.sortedByDescending { it.createdAt }.take(maxFacts)
+            // Durable kinds first (newest of each), then the most recent rest.
+            val durable = (facts.filter { it.kind == "preference" }
+                .sortedByDescending { it.createdAt }.take(3) +
+                facts.filter { it.kind == "location" }
+                    .sortedByDescending { it.createdAt }.take(3))
+            val recent = facts.sortedByDescending { it.createdAt }
+            (durable + recent).distinctBy { it.id }.take(maxFacts)
         } else {
             val q = query.trim().lowercase()
             val words = q.split(Regex("[\\s,।;?]+")).filter { it.length > 2 }.toSet()
@@ -147,8 +168,16 @@ class MemoryStore(context: Context) {
                 .take(maxFacts)
         }
         if (picked.isEmpty()) return ""
-        val lines = picked.joinToString("\n") { "• ${it.key}: ${it.value}" }
+        val lines = picked.joinToString("\n") { "• [${kindLabel(it.kind)}] ${it.key}: ${it.value}" }
         return "\n\nব্যবহারকারীর সম্পর্কে যা তুমি আগে মনে রেখেছ:\n$lines"
+    }
+
+    /** Bengali kind tag shown in the prompt block and on the Memory screen. */
+    fun kindLabel(kind: String): String = when (kind) {
+        "preference" -> "পছন্দ"
+        "location" -> "জায়গা"
+        "learned" -> "শেখা"
+        else -> "তথ্য"
     }
 
     /**

@@ -178,13 +178,16 @@ class Autopilot(
                         "(যেমন: সার্চ বক্সে «ঢাকা» লিখো)"
                     return false
                 }
-                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                Thread.sleep(260)
-                val bounds = Rect().also { node.getBoundsInScreen(it) }
-                gestures.tap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
-                Thread.sleep(260)
-                service.typeText(value)
+                // v6 Wave 1: এক-পথের typeText নয় — TypingHelper চেইন
+                // (SET_TEXT → clipboard+paste → root/Shizuku), প্রতিটা ধাপে
+                // ঘরে লেখা গেল কি না যাচাই করে। ব্যর্থ হলে ঠিক কী আটকেছে
+                // সেটাই blockedReason হয় — "পারিনা" নয়।
+                val typed = TypingHelper.type(service, value, label = describe(target))
+                if (!typed.ok) {
+                    blockedReason = typed.detail
+                    return false
+                }
+                true
             } else {
                 var n: AccessibilityNodeInfo? = node
                 var guard = 0

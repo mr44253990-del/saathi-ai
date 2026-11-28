@@ -83,7 +83,19 @@ class LiveSessionService : Service(), LiveClient.Listener {
     private var reconnectPending = false
     private var sessionEstablished = false
     private var connectUsedResume = false
+    /** v6 Wave 4 (N3): এই সেশনে কথা হয়েছে কি না — fresh সেশনে প্রসঙ্গ ফিরিয়ে দিতে। */
+    private var hadPriorTurns = false
     private var lastFailureReason: String? = null
+
+    /**
+     * v6 Wave 1 — compression-পরবর্তী re-inject হুকের কাউন্টার।
+     * সার্ভার compression-এর কোনো ইভেন্ট পাঠায় না, তাই turn গুনে
+     * প্রতি [TURNS_BEFORE_REINJECT] turn পরপর ভাষা/কণ্ঠের লকটা আবার
+     * পাঠানো হয় (LiveClient.sendLanguageReminder)। Heuristic — নিখুঁত
+     * ইভেন্ট-ভিত্তিক হুক নয়, আর reminder-টা মডেলের উত্তরে ঢুকে যেতে
+     * পারে না (উত্তর না দিতে বলা থাকে)।
+     */
+    private var turnsSinceInject = 0
 
     /** মাইক লেভেল throttle (v5 টাস্ক ১১): Hub-এ 100ms-এর বেশি ঘন ঘন নয়। */
     private var lastLevelHubAt = 0L
@@ -162,7 +174,13 @@ class LiveSessionService : Service(), LiveClient.Listener {
             systemPrompt = prefs.buildSystemPrompt(),
             resumeHandle = resumeHandle,
             searchGrounding = prefs.searchGrounding,
-            enableTools = true
+            enableTools = true,
+            // v6 Wave 1: প্রতিটা connect/resume-এ একই voice+language আবার
+            // পাঠানো হয় — buildSystemPrompt() আর voice প্রতিবার prefs
+            // থেকে নতুন করে নেওয়া হয়। resume handle পুরনো সেশনের setup
+            // ফিরিয়ে আনে বলে voice/language বদলে গেলে handle ফেলে দেওয়া
+            // হয় (scheduleReconnect দেখো)।
+            languageCode = prefs.languageCodeBcp47()
         )
 
         client?.close()
@@ -206,6 +224,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
         sessionEstablished = true
         lastFailureReason = null
         parked = false
+        turnsSinceInject = 0
         // নতুন সেশনে নতুন LiveClient, generation আবার 0 থেকে শুরু হয় —
         // পুরনো generation-এর মান রাখলে নতুন সেশনের সব অডিও বাসি বলে ফেলা যেত।
         acceptedAudioGeneration = -1
@@ -215,6 +234,26 @@ class LiveSessionService : Service(), LiveClient.Listener {
         SessionHub.update { it.copy(phase = Phase.LISTENING, error = null, micOn = wantMic, reconnectAttempt = 0) }
         updateNotification(getString(R.string.status_listening))
         syncMic()
+        // v6 Wave 4 (N3) — reconnect-এ context হারানো কমানো: resume handle
+        // ছাড়া নতুন সেশন (৫ বার ব্যর্থতার পর / voice বদলে handle ফেলে দেওয়া
+        // হলে) আগের কথার কিছুই জানে না — systemPrompt-এ শুধু মেমরি ব্লক
+        // আসে, এইমাত্র চলা চ্যাটের লেজ আসে না। ChatStore-এ লেজ আছেই, তাই
+        // একবার ছোট সংক্ষেপ সিস্টেম-অনুস্মারক হিসেবে পাঠানো হয় (উত্তর দিতে
+        // বলা হয় না — sendLanguageReminder-এর একই পথ)। resume হলে দরকার
+        // নেই (সার্ভার-সাইড context ফিরে আসে), প্রথমবারের সেশনেও নেই।
+        // সীমা: server-side compression/sliding window এটাও ছাঁটতে পারে —
+        // গ্যারান্টি নয়, শুধু হারানো কমানো।
+        if (!connectUsedResume && hadPriorTurns) {
+            hadPriorTurns = false
+            val brief = runCatching {
+                com.saathi.ai.data.ContextSummarizer(this).chatBrief()
+            }.getOrDefault("")
+            if (brief.isNotBlank()) {
+                client?.sendLanguageReminder(
+                    "আগের কথার সংক্ষেপ (সংযোগ ছিন্ন হয়ে নতুন সেশন খুলেছে বলে মনে করিয়ে দেওয়া হচ্ছে):\n$brief"
+                )
+            }
+        }
         if (prefs.autoReconnectVoice && prefs.idleParkSeconds > 0) {
             handler.removeCallbacks(idleCheck)
             handler.postDelayed(idleCheck, 5000)
@@ -260,6 +299,13 @@ class LiveSessionService : Service(), LiveClient.Listener {
         lastVoiceAt = System.currentTimeMillis()
         player?.flush()
 
+        // v6 Wave 1 — ভাষা/কণ্ঠ লক re-inject (compression-হুক)।
+        turnsSinceInject++
+        if (turnsSinceInject >= TURNS_BEFORE_REINJECT) {
+            turnsSinceInject = 0
+            client?.sendLanguageReminder(prefs.languageLockReminder())
+        }
+
         // Persist the exchange before clearing it — this is what fills the chat
         // history screen and what "নতুন চ্যাট" starts fresh from.
         val st = SessionHub.state.value
@@ -268,6 +314,9 @@ class LiveSessionService : Service(), LiveClient.Listener {
             val id = currentChatId ?: store.newChat().id.also { currentChatId = it }
             if (st.userText.isNotBlank()) store.append(id, "user", st.userText)
             if (st.modelText.isNotBlank()) store.append(id, "assistant", st.modelText)
+            // v6 Wave 4 (N3): এই সেশনে কথা হয়েছে — fresh সেশনে প্রসঙ্গ
+            // আবার মনে করিয়ে দেওয়ার জন্য মনে রাখা হয় (onSetupComplete দেখো)।
+            if (st.userText.isNotBlank() || st.modelText.isNotBlank()) hadPriorTurns = true
         }
 
         SessionHub.update { it.copy(phase = Phase.LISTENING, userText = "", modelText = "", level = 0f) }
@@ -361,6 +410,18 @@ class LiveSessionService : Service(), LiveClient.Listener {
     private fun scheduleReconnect(reason: String?) {
         if (ending || parked) return
         if (reason != null) lastFailureReason = reason
+        // v6 Wave 1: voice/language বদলে গেলে resume handle বাসি — resume
+        // করলে পুরনো সেশনের পুরনো voice/language setup-ই ফিরে আসত, নতুন
+        // মান প্রযোজ্য হতো না। তাই handle ফেলে নতুন সেশন খোলা হয়।
+        // (Settings থেকে reconnect() এটা আগেই করে — এখানে স্বয়ংক্রিয়
+        // reconnect-এর ক্ষেত্রেও একই নিয়ম।)
+        if (resumeHandle != null) {
+            val c = client
+            val voiceChanged = c?.lastSetupVoice != null && prefs.voice != c.lastSetupVoice
+            val langChanged = c?.lastSetupLanguageCode != null &&
+                prefs.languageCodeBcp47() != c.lastSetupLanguageCode
+            if (voiceChanged || langChanged) resumeHandle = null
+        }
         // একই ড্রপে onSetupFailed/onClosed/onGoAway একসঙ্গে আসতে পারে —
         // ইতিমধ্যে নির্ধারিত থাকলে দ্বিতীয়বার গোনা হবে না।
         if (reconnectPending) return
@@ -760,6 +821,8 @@ class LiveSessionService : Service(), LiveClient.Listener {
         private const val MAX_BACKOFF_MS = 30_000L
         /** মাইক লেভেল Hub-এ পাঠানোর সর্বনিম্ন বিরতি (v5 টাস্ক ১১)। */
         private const val LEVEL_HUB_THROTTLE_MS = 100L
+        /** v6 Wave 1: ভাষা/কণ্ঠ লক re-inject-এর turn ব্যবধান। */
+        private const val TURNS_BEFORE_REINJECT = 20
 
         const val ACTION_START = "com.saathi.ai.START"
         const val ACTION_END = "com.saathi.ai.END"

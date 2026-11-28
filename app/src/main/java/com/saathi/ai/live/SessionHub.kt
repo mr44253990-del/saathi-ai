@@ -45,6 +45,11 @@ data class SessionState(
             phase == Phase.RECONNECTING && reconnectAttempt > 0 ->
                 "আবার যুক্ত হচ্ছি (${bn(reconnectAttempt)}/${bn(reconnectMax)})"
             phase == Phase.CONNECTING || phase == Phase.RECONNECTING -> "সেশন খোলা হচ্ছে…"
+            // v6 Wave 4 — স্ক্রিন/ভিডিও দেখা হচ্ছে (ScreenFrameSource
+            // screenOn=true করে): কথা/ভাবনা না চললে এই লাইন দেখায়, যাতে
+            // NowBar/বাবল ডটে "ভিডিও দেখছি" বোঝা যায়। SPEAKING/LISTENING/
+            // THINKING-এর ওপরে নয় — সেগুলো বেশি জরুরি।
+            screenOn -> "ভিডিও দেখছি…"
             else -> ""
         }
 }
@@ -77,6 +82,21 @@ object SessionHub {
 
     fun update(block: (SessionState) -> SessionState) {
         state.value = block(state.value)
+    }
+
+    /**
+     * v6 Wave 1 — বাইরে প্রভাব ফেলে এমন অ্যাকশনের আগে বাংলায় এক লাইনে
+     * পরিকল্পনা। [SessionState.currentAction] প্রথমে `taskText` দেখে, তাই
+     * এখানে বসানো মানই বাবল/NowBar/নোটিফিকেশনে দেখায় — ব্যবহারকারী ৩
+     * সেকেন্ডের মধ্যে থামাতে পারে (ToolExecutor দেখো)। কাজ শেষ হলে
+     * [clearPlan] ডাকতে হয়, নইলে পুরনো পরিকল্পনা লাইনেই আটকে থাকবে।
+     */
+    fun announcePlan(plan: String) {
+        update { it.copy(taskText = plan, lastTool = plan) }
+    }
+
+    fun clearPlan() {
+        update { it.copy(taskText = "", lastTool = "") }
     }
 
     fun reset() {

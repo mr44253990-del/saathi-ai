@@ -139,6 +139,11 @@ class Orchestrator(private val ctx: AgentContext) {
             }
             log.appendLine(res.report.take(1600))
             last = res
+            // v6 Wave 4 — একক রানেও blackboard: এজেন্টের রিপোর্টের
+            // `copied:` / `url:` / `tab:` / `form:` লাইন পরের চেষ্টা
+            // (রিকভারি এজেন্ট) ও পরের ধাপে দেখা যায়। আগে শুধু runPlan()
+            // এটা করত, run() করত না।
+            collectBlackboard(res.report, req.blackboard)
             if (res.status == AgentStatus.DONE) break
             if (res.status == AgentStatus.BLOCKED) break
         }
@@ -153,6 +158,7 @@ class Orchestrator(private val ctx: AgentContext) {
             val r = runCatching { recovery.work(rec, ctx, onStep) }
                 .getOrElse { AgentResult.failed("ব্যর্থ: রিকভারি ব্যর্থ (${it.message})") }
             log.appendLine(r.report.take(1200))
+            collectBlackboard(r.report, req.blackboard)
             if (r.status == AgentStatus.DONE) last = r
         }
 

@@ -66,7 +66,17 @@ class LiveClient(private val listener: Listener) {
         val systemPrompt: String,
         val resumeHandle: String? = null,
         val searchGrounding: Boolean = true,
-        val enableTools: Boolean = true
+        val enableTools: Boolean = true,
+        /**
+         * v6 Wave 1 — ভাষা-লক। Gemini Live API-তে ভাষার সঠিক জায়গা
+         * `generationConfig.speechConfig.languageCode` (BCP-47, যেমন
+         * "bn-IN"); শুধু systemInstruction-এ লিখলে মডেল মাঝপথে ইংরেজিতে
+         * সরে যেত — এটাই ছিল ভয়েস/ভাষা বদলে যাওয়ার root cause-এর একটা।
+         * খালি থাকলে ফিল্ড পাঠানো হয় না (auto ভাষা)।
+         * সঙ্গে `inputAudioTranscription.languageCodes`-ও একই মান পায়,
+         * যাতে ব্যবহারকারীর বাংলা কথা ঠিকমতো শোনা যায়।
+         */
+        val languageCode: String = "bn-IN"
     )
 
     private val http = OkHttpClient.Builder()
@@ -121,6 +131,11 @@ class LiveClient(private val listener: Listener) {
         socket?.cancel()
 
         val request = Request.Builder().url("$WS_BASE?key=${cfg.apiKey}").build()
+        // v6 Wave 1: এই connect-এ কোন voice/language পাঠানো হচ্ছে মনে রাখো —
+        // resume-এ পুরনো handle ব্যবহার করলে পুরনো setup-ই ফিরে আসে, তাই
+        // prefs-এ voice/language বদলে গেলে handle ফেলে দিতে হয়।
+        lastSetupVoice = cfg.voice
+        lastSetupLanguageCode = cfg.languageCode
 
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -212,6 +227,34 @@ class LiveClient(private val listener: Listener) {
         if (!ready) return
         send(JSONObject().put("realtimeInput", JSONObject().put("audioStreamEnd", true)))
     }
+
+    /**
+     * v6 Wave 1 — compression-পরবর্তী re-inject হুক।
+     *
+     * সত্যিটা: `contextWindowCompression` সার্ভার-সাইড sliding window —
+     * compression হলে সার্ভার ক্লায়েন্টকে কোনো ইভেন্ট পাঠায় না, তাই
+     * "compression হলো, এখনই inject করো" বলে কোনো নিখুঁত হুক API-তে
+     * নেই। Live API-তে মাঝ-সেশনে systemInstruction বদলানোর পথও নেই।
+     * তাই একমাত্র ইন-সেশন পথ: একটি ছোট clientContent turn — এটা
+     * ব্যবহারকারীর কথা নয়, সিস্টেম অনুস্মারক হিসেবে চিহ্নিত। মডেলকে
+     * বলা হয় এর উত্তর না দিতে, শুধু পরের উত্তরগুলোতে লকটা মনে রাখতে।
+     * LiveSessionService প্রতি N turn পরপর (turn গুনে) এটা ডাকে —
+     * heuristic, নিখুঁত ইভেন্ট-ভিত্তিক হুক নয়।
+     */
+    fun sendLanguageReminder(reminder: String) {
+        if (!ready || reminder.isBlank()) return
+        sendText("[সিস্টেম অনুস্মারক — এটা ব্যবহারকারীর কথা নয়, এর উত্তর দিও না] $reminder")
+    }
+
+    /**
+     * এই সেশনের setup-এ কোন voice + languageCode গিয়েছিল — reconnect/
+     * resume-এ একই মান আবার যাচ্ছে কি না যাচাইয়ের জন্য (LiveSessionService
+     * দেখো)। setupComplete-এর পরেও এটা বদলায় না।
+     */
+    @Volatile var lastSetupVoice: String? = null
+        private set
+    @Volatile var lastSetupLanguageCode: String? = null
+        private set
 
     fun close() {
         userClosed = true
@@ -331,18 +374,33 @@ class LiveClient(private val listener: Listener) {
     }
 
     private fun buildSetup(cfg: Config): String {
+        val speechConfig = JSONObject().put(
+            "voiceConfig",
+            JSONObject().put(
+                "prebuiltVoiceConfig",
+                JSONObject().put("voiceName", cfg.voice)
+            )
+        )
+        // v6 Wave 1 — ভাষা-লক (API-যাচাইকৃত ফিল্ড):
+        // `generationConfig.speechConfig.languageCode`, BCP-47 ("bn-IN")।
+        // আগে এই ফিল্ড ছিলই না — ভাষা শুধু systemPrompt-এর একটা শর্তসাপেক্ষ
+        // লাইনের ওপর নির্ভর করত ("যদি না ব্যবহারকারী অন্য ভাষা চায়"), তাই
+        // মডেল ইংরেজি শুনলেই ইংরেজিতে সরে যেত। খালি মানে auto — ফিল্ড
+        // পাঠানো হয় না। VAD enum-গুলো v5-র ঠিক মানেই আছে, বদলানো হয়নি।
+        if (cfg.languageCode.isNotBlank()) {
+            speechConfig.put("languageCode", cfg.languageCode)
+        }
         val generationConfig = JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
-            .put(
-                "speechConfig",
-                JSONObject().put(
-                    "voiceConfig",
-                    JSONObject().put(
-                        "prebuiltVoiceConfig",
-                        JSONObject().put("voiceName", cfg.voice)
-                    )
-                )
+            .put("speechConfig", speechConfig)
+
+        // ইনপুট ট্রান্সক্রিপশনেও একই ভাষা — বাংলায় বলা কথা ভুল শোনা কমবে।
+        val inputTranscription = JSONObject()
+        if (cfg.languageCode.isNotBlank()) {
+            inputTranscription.put(
+                "languageCodes", JSONArray().put(cfg.languageCode)
             )
+        }
 
         val setup = JSONObject()
             .put("model", "models/${cfg.model}")
@@ -352,7 +410,7 @@ class LiveClient(private val listener: Listener) {
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", cfg.systemPrompt)))
             )
             // Live transcript for the UI.
-            .put("inputAudioTranscription", JSONObject())
+            .put("inputAudioTranscription", inputTranscription)
             .put("outputAudioTranscription", JSONObject())
             // V3 — VAD / turn boundary: মাঝপথে থামা আর অর্ধেক বাক্যে নতুন
             // উত্তর কমাতে automatic activity detection।

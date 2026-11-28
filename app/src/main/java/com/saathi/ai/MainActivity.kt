@@ -166,7 +166,15 @@ class MainActivity : ComponentActivity() {
                         hotwordOn = !hotwordOn
                         prefs.hotwordEnabled = hotwordOn
                     },
-                    onMinimize = { minimizeToBubble() },
+                    // v6 Wave 2 — minimize means the small bubble DOT, never the
+                    // full screen and never the full bubble panel: a voice
+                    // command ("মিনিমাইজ/ছোট করো/বাবলে যাও"), the header
+                    // button or Back from home all go through
+                    // minimizeToBubble(minimized = true) → BubbleService.show
+                    // (minimized = true) + moveTaskToBack. Opening MainActivity
+                    // full-screen from a minimize request was the old wrong
+                    // route; it must not happen here.
+                    onMinimize = { minimizeToBubble(minimized = true) },
                     onFinish = { finish() },
                     onSendText = { text -> LiveSessionService.sendText(this, text) },
                     getPreview = { previewView },

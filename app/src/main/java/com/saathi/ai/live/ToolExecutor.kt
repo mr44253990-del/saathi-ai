@@ -1,8 +1,10 @@
 package com.saathi.ai.live
 
+import android.app.Activity
 import android.content.Context
 import android.os.Looper
 import com.saathi.ai.access.JimiAccessibilityService
+import com.saathi.ai.access.TypingHelper
 import com.saathi.ai.access.PhoneTools
 import com.saathi.ai.access.SmartTools
 import com.saathi.ai.access.AppKnowledge
@@ -87,11 +89,244 @@ class ToolExecutor(private val context: Context) {
         return false
     }
 
+    // v6 Wave 1 — মেসেজ ড্রাফট (প্রথম কল = ড্রাফট দেখানো, দ্বিতীয় একই
+    // কল = ব্যবহারকারীর "হ্যাঁ"-এর পর পাঠানো)। ৫ মিনিট পর ড্রাফট মেয়াদোত্তীর্ণ।
+    private val pendingDrafts = ConcurrentHashMap<String, Long>()
+
+    // ---- v6 Wave 1: ভুল অ্যাকশন ঠেকানো + যাচাই ----------------------------
+
+    /**
+     * বাইরে প্রভাব ফেলে এমন টুল — চালানোর আগে পরিকল্পনা ঘোষণা + ৩ সেকেন্ড
+     * থামার সুযোগ (execute() দেখো)। ApprovalGate.classify()-এর
+     * শব্দ-মেলানো ("send sms" বনাম "send_sms") এড়াতে নাম-ভিত্তিক তালিকা।
+     */
+    private val EXTERNAL_EFFECT_TOOLS = setOf(
+        "send_sms", "call_number", "call_contact",
+        "delete_file", "move_file",
+        "share_text", "share_file", "share_image_file",
+        "upi_pay", "install_apk", "app_control",
+        "root_exec", "shizuku_exec", "system_setting_put"
+    )
+
+    /** ড্রাফট-যাচাই বাধ্যতামূলক এমন মেসেজ-পাঠানোর টুল। */
+    private val DRAFT_TOOLS = setOf("send_sms", "share_text")
+
+    /** স্ক্রিন বদলেছে কি না দিয়ে যাচাই করা যায় এমন টুল (নামে)। */
+    private val SCREEN_VERIFY_NAMES = setOf(
+        "open_app", "launch_app", "open_url", "deep_link", "long_press",
+        "screen_scroll", "back", "open_settings", "open_camera",
+        "open_files_app", "app_launch_any", "call_number", "call_contact",
+        "upi_pay", "multi_tap", "pinch_zoom", "zoom_to", "wander",
+        "deliberate_tap", "open_notifications", "open_carrom"
+    )
+
+    /** নিজেই যাচাই করে ফেরে এমন টুল — সাধারণ যাচাই দ্বিতীয়বার চালানো হয় না। */
+    private val ALREADY_VERIFIED_TOOLS = setOf(
+        "screen_tap", "screen_tap_at", "fill_field", "paste_into", "screen_type"
+    )
+
+    /**
+     * v6 Wave 4 (N1) — শুধু-পড়া টুল: duplicate guard-এর বাইরে। একই
+     * (name, args) বারবার আসাই এদের স্বাভাবিক ব্যবহার — মাল্টি-সাইট রেসিপিতে
+     * প্রতিটা নেভিগেশনের পর `browser_text` (একই খালি আর্গস) ডাকা হয়; guard
+     * না সরালে দ্বিতীয় পেজের লেখা "একই কাজ এইমাত্র করেছি" বলে ফিরে যেত।
+     * লেখে এমন কিছু এখানে নেই, তাই নিরাপদ।
+     */
+    private val READ_ONLY_TOOLS = setOf(
+        "browser_text", "browser_links", "browser_fields",
+        "browser_status", "browser_tabs", "browser_downloads"
+    )
+
+    /** ঘড়ি/টাইমার-জাতীয় লাইন: dump-এ থাকলেই "কাজ হয়েছে" নয় (N4, verifyResult দেখো)। */
+    private val VOLATILE_LINE = Regex("^.{0,12}\\d{1,2}:\\d{2}(:\\d{2})?.{0,12}$")
+
+    private fun needsScreenVerify(name: String): Boolean =
+        name in SCREEN_VERIFY_NAMES ||
+            name.startsWith("gesture_") || name.startsWith("human_")
+
+    private fun planTextFor(name: String, a: JSONObject): String = when (name) {
+        "send_sms" -> "«${a.str("number")}»-এ SMS পাঠাচ্ছি: «${a.str("message").take(120)}»"
+        "call_number" -> "«${a.str("number")}» নম্বরে কল করছি"
+        "call_contact" -> "«${a.str("name")}»-কে কল করছি"
+        "delete_file" -> "ফাইল মুছছি: ${a.str("path")}"
+        "move_file" -> "ফাইল সরাচ্ছি: ${a.str("path")} → ${a.str("to")}"
+        "share_text" -> "শেয়ার করছি: «${a.str("text").take(120)}»"
+        "share_file" -> "ফাইল শেয়ার করছি: ${a.str("path")}"
+        "share_image_file" -> "ছবি শেয়ার করছি: ${a.str("path")}"
+        "upi_pay" -> "পেমেন্ট করছি: ${a.str("amount")} → ${a.str("payee").ifBlank { a.str("vpa") }}"
+        "install_apk" -> "APK ইনস্টল করছি: ${a.str("path")}"
+        "app_control" -> "অ্যাপে «${a.str("action")}» করছি: ${a.str("package").ifBlank { a.str("name") }}"
+        "root_exec" -> "রুট কমান্ড চালাচ্ছি: ${a.str("cmd").take(120)}"
+        "shizuku_exec" -> "Shizuku কমান্ড চালাচ্ছি: ${a.str("command").take(120)}"
+        "system_setting_put" -> "সিস্টেম সেটিং বদলাচ্ছি: ${a.str("key")} = ${a.str("value")}"
+        else -> "«$name» চালাচ্ছি"
+    }
+
+    /**
+     * পরিকল্পনা SessionHub-এ বসিয়ে ৩ সেকেন্ড অপেক্ষা করে। এই সময়ে
+     * ব্যবহারকারী থামালে (বাবলের থামো বোতাম / kill_stop → KillSwitch)
+     * true ফেরে — কাজ চালানো হয় না। সীমা: ভয়েসে "থামো" বলা এই
+     * ব্যাকগ্রাউন্ড থ্রেডে পৌঁছায় না; থামার নির্ভরযোগ্য পথ UI-র স্টপ।
+     */
+    private fun announcePlanAndWait(name: String, a: JSONObject): Boolean {
+        SessionHub.announcePlan(planTextFor(name, a) + " — ৩ সেকেন্ডের মধ্যে থামাতে চাইলে থামো বলো")
+        val stopBefore = kill.lastStopAt
+        Thread.sleep(PLAN_WAIT_MS)
+        return kill.lastStopAt != stopBefore
+    }
+
+    // ---- v6 Wave 1: মেসেজ ড্রাফট-যাচাই -----------------------------------
+
+    private fun draftKey(channel: String, to: String, text: String) = "$channel|$to|$text"
+
+    /** একই ড্রাফট দ্বিতীয়বার এলে সেটা ব্যবহারকারীর নিশ্চিতকরণ। */
+    private fun isDraftConfirmation(name: String, a: JSONObject): Boolean {
+        if (name !in DRAFT_TOOLS) return false
+        val key = when (name) {
+            "send_sms" -> draftKey("sms", a.str("number"), a.str("message"))
+            "share_text" -> draftKey("share", "", a.str("text"))
+            else -> return false
+        }
+        val at = pendingDrafts[key] ?: return false
+        return System.currentTimeMillis() - at < DRAFT_TTL_MS
+    }
+
+    /**
+     * SMS পাঠানোর দুই-ধাপ: প্রথম কল শুধু ড্রাফট দেখায় + পড়ে শোনায়
+     * (ফেরত স্ট্রিং মডেল মুখে বলে), পাঠায় না। ব্যবহারকারী "হ্যাঁ"
+     * বললে মডেল একই কল আবার ডাকে — তবেই পাঠানো হয়। অস্পষ্ট নম্বর/
+     * খালি লেখায় অনুমান নয় — আগেই থামা হয়।
+     */
+    private fun sendSmsWithDraft(number: String, message: String): String {
+        if (number.isBlank()) return "নম্বর দাও — কাকে পাঠাব সেটা না জানলে অনুমান করে পাঠাব না।"
+        if (message.isBlank()) return "মেসেজের লেখাটা বলো — খালি মেসেজ পাঠাব না।"
+        val key = draftKey("sms", number, message)
+        val now = System.currentTimeMillis()
+        val prev = pendingDrafts[key]
+        if (prev == null || now - prev > DRAFT_TTL_MS) {
+            pendingDrafts[key] = now
+            SessionHub.announcePlan("ড্রাফট: «$number»-এ SMS পাঠাব — «${message.take(160)}»")
+            return "ড্রাফট তৈরি — এখনো পাঠাইনি। শুনে নাও: «$number»-কে পাঠাব: «$message»। " +
+                "ঠিক থাকলে «হ্যাঁ, পাঠাও» বলো, ভুল থাকলে ঠিক লেখাটা বা নম্বরটা বলো।"
+        }
+        pendingDrafts.remove(key)
+        SessionHub.clearPlan()
+        val sent = tools.sendSms(number, message)
+        return "$sent — নোট: পাঠানো হয়েছে বলে সিস্টেম জানিয়েছে, কিন্তু স্ক্রিনে " +
+            "যাচাই করা যায়নি — মেসেজ অ্যাপে দেখে নিশ্চিত হও।"
+    }
+
+    /**
+     * শেয়ার শিট (WhatsApp/Telegram/SMS — WhatsApp-এর আলাদা send টুল
+     * নেই, মেসেজ এই পথেই যায়): send_sms-এর মতোই দুই-ধাপ। দ্বিতীয়
+     * ধাপে শিট খোলে — কোন অ্যাপে পাঠাবে সেটা ব্যবহারকারী শিটে বেছে নেয়।
+     */
+    private fun shareTextWithDraft(text: String): String {
+        if (text.isBlank()) return "শেয়ার করার লেখাটা বলো — খালি কিছু শেয়ার করব না।"
+        val key = draftKey("share", "", text)
+        val now = System.currentTimeMillis()
+        val prev = pendingDrafts[key]
+        if (prev == null || now - prev > DRAFT_TTL_MS) {
+            pendingDrafts[key] = now
+            SessionHub.announcePlan("ড্রাফট: শেয়ার করব — «${text.take(160)}»")
+            return "ড্রাফট তৈরি — এখনো শেয়ার করিনি। শুনে নাও: «$text»। " +
+                "ঠিক থাকলে «হ্যাঁ, পাঠাও» বলো আর কোন অ্যাপে (WhatsApp/Telegram) " +
+                "পাঠাব সেটা বলো — শেয়ার শিট খুলে দেব, অ্যাপটা তুমি বেছে নিও।"
+        }
+        pendingDrafts.remove(key)
+        SessionHub.clearPlan()
+        return smart.shareText(text)
+    }
+
+    // ---- v6 Wave 1: অ্যাকশনের পর যাচাই -----------------------------------
+
+    /**
+     * "হয়েছে" বলে ফেরা মানেই হয়েছে নয় — যাচাই:
+     *  • ফাইল অপসারণ/সরানো/কপি: গন্তব্য/উৎস ফাইল আসলেই আছে কি না।
+     *  • স্ক্রিন বদলানোর কথা এমন কাজ: আগের dump-এর সঙ্গে পরের dump মেলানো।
+     * যাচাই না হলে ফলে স্পষ্ট করে লেখা থাকে আর মডেলকে পরের ধাপে না
+     * গিয়ে থামতে বলা হয়। screen_tap/fill/paste/type নিজেরাই যাচাই করে।
+     * SMS/কল: স্ক্রিনে যাচাই করা যায় না — সেটা ফলেই লেখা থাকে।
+     *
+     * v6 Wave 4 (N4): তুলনাটা [stableDump] দিয়ে — ঘড়ির সময়/টাইমার/
+     * লাইভ সংখ্যা বদলালে dump এমনিই বদলায়; সেটাকে "যাচাই হয়েছে" ধরা
+     * ভুল ছিল (ব্যর্থ ট্যাপও "হয়েছে" বলত)।
+     */
+    private fun stableDump(dump: String): String = dump.lines()
+        .filter { line -> line.isNotBlank() && !VOLATILE_LINE.matches(line.trim()) }
+        .joinToString("\n")
+    private fun verifyResult(name: String, a: JSONObject, beforeDump: String?, result: String): String {
+        if (name in EXTERNAL_EFFECT_TOOLS) SessionHub.clearPlan()
+        if (name in ALREADY_VERIFIED_TOOLS) return result
+        val failedAlready = result.contains("হয়নি") || result.contains("গেল না") ||
+            result.contains("ব্যর্থ") || result.contains("পারিনি") ||
+            result.contains("Error") || result.contains("Could not") ||
+            result.contains("নেই") || result.contains("not found")
+        when (name) {
+            "delete_file" -> {
+                val p = a.str("path")
+                if (p.isNotBlank() && java.io.File(p).exists()) {
+                    return "$result — যাচাই হয়নি: ফাইলটা এখনো আছে ($p)। থামো — " +
+                        "পরের ধাপে যেও না, আগে দেখো কেন মোছেনি।"
+                }
+                return result
+            }
+            "move_file", "copy_file" -> {
+                val to = a.str("to")
+                if (to.isNotBlank() && !java.io.File(to).exists()) {
+                    return "$result — যাচাই হয়নি: গন্তব্যে ফাইল পাওয়া যাচ্ছে না ($to)। " +
+                        "থামো — পরের ধাপে যেও না।"
+                }
+                return result
+            }
+        }
+        if (failedAlready) return result
+        if (beforeDump != null && needsScreenVerify(name)) {
+            Thread.sleep(600)
+            val after = JimiAccessibilityService.instance?.dumpScreen()
+                ?: return "$result — যাচাই করা যায়নি (স্ক্রিন পড়া গেল না)। " +
+                    "screen_look দিয়ে দেখে নিশ্চিত হও।"
+            return if (stableDump(after) != stableDump(beforeDump)) {
+                "$result — যাচাই হয়েছে (ট্যাপের/খোলার পর স্ক্রিন বদলেছে)"
+            } else {
+                "$result — যাচাই হয়নি (কাজের পর স্ক্রিন বদলায়নি; সফল বলা যাচ্ছে না)। " +
+                    "থামো — screen_look দিয়ে দেখে নাও, আরেকবার একই কাজ করো না।"
+            }
+        }
+        return result
+    }
+
     fun execute(name: String, args: JSONObject): String {
         val a = args
         return try {
-            if (isDuplicate(name, a) && !name.startsWith("read_") && name != "recall") {
+            // v6 Wave 1: ড্রাফট-নিশ্চিতকরণ (send_sms/share_text) ইচ্ছে করেই
+            // duplicate guard-এর বাইরে — একই (name, args) দ্বিতীয়বার আসাই
+            // "হ্যাঁ, পাঠাও" মানে। guard না সরালে নিশ্চিতকরণ কলটাই
+            // "একই কাজ এইমাত্র করেছি" বলে ফিরে যেত, আর মেসেজ কখনো যেত না।
+            val draftConfirmation = isDraftConfirmation(name, a)
+            if (!draftConfirmation && name !in READ_ONLY_TOOLS && isDuplicate(name, a) && !name.startsWith("read_") && name != "recall") {
                 return "একই কাজ এইমাত্র করেছি ($name) — আবার করছি না। স্ক্রিনে যা হয়েছে সেটা দেখে পরের ধাপে যাও।"
+            }
+            // ---- v6 Wave 1: ভুল অ্যাকশন ঠেকানো — পরিকল্পনা ঘোষণা + ৩ সেকেন্ড।
+            // Root cause: এতদিন বাইরে প্রভাব ফেলে এমন কাজ (কল/মেসেজ/ডিলিট/
+            // শেয়ার/পেমেন্ট) মডেলের একটা টুল কলে চুপচাপ চলত — ব্যবহারকারী
+            // জানতই না কী হতে চলেছে, থামানোর সুযোগ ছিল না। ApprovalGate
+            // থাকলেও তার classify() টুলের নামে আন্ডারস্কোর মেলাতে পারে না
+            // (যেমন "send_sms"-এ "send sms" শব্দ নেই) বলে কিছু HIGH কাজ
+            // LOW হয়ে গেট এড়িয়ে যেত। তাই এখানে নাম-ভিত্তিক স্পষ্ট তালিকা:
+            // আগে বাংলায় এক লাইনে পরিকল্পনা SessionHub-এ বসানো হয় (বাবল/
+            // NowBar-এ দেখায়), তারপর ৩ সেকেন্ড অপেক্ষা — এই সময়ে থামালে
+            // (বাবলের থামো বোতাম / kill_stop) কাজ চলবে না। "হ্যাঁ" বললে
+            // বা ৩ সেকেন্ডে কেউ না থামালে তবে চালানো হয়।
+            // সীমা: ভয়েসে "থামো" বলা এই থ্রেডে পৌঁছায় না — থামার নির্ভরযোগ্য
+            // পথ বাবল/UI-র স্টপ (KillSwitch.lastStopAt)। HIGH গেটের
+            // অনুমোদন (askBlocking) এর পরেও আলাদাভাবে চলে।
+            if (name in EXTERNAL_EFFECT_TOOLS) {
+                val stopped = announcePlanAndWait(name, a)
+                if (stopped) {
+                    SessionHub.clearPlan()
+                    return "থামানো হয়েছে — তোমার নির্দেশে «$name» চালাইনি।"
+                }
             }
             // ---- ApprovalGate হুক (অডিট §6): Live টুল কল এতদিন এই গেট ছাড়াই
             //      চলত — call_number / send_sms / delete_file / root_exec /
@@ -129,7 +364,12 @@ class ToolExecutor(private val context: Context) {
                     errs.info("permission", "সতর্কতাস্তরের Live টুল কল: $name", a.toString().take(200))
                 }
             }
-            when (name) {
+            // v6 Wave 1: যাচাইয়ের জন্য টুল চালানোর আগের স্ক্রিন — শুধু
+            // যাচাই-তালিকার টুলে নেওয়া হয় (dumpScreen গাছ হাঁটে)।
+            val beforeDump = if (needsScreenVerify(name)) {
+                JimiAccessibilityService.instance?.dumpScreen()
+            } else null
+            val rawResult = when (name) {
                 "open_app" -> tools.openApp(a.str("name"))
                 "open_url" -> tools.openUrl(a.str("url"))
                 "web_search" -> if (smart.webSearch(a.str("query"))) "খুঁজে দেখাচ্ছি" else "সার্চ করা গেল না"
@@ -165,7 +405,10 @@ class ToolExecutor(private val context: Context) {
                 "upi_scan" -> smart.upiScan()
                 "copy_text" -> smart.copy(a.str("text"))
                 "paste_text" -> smart.paste()
-                "share_text" -> smart.shareText(a.str("text"))
+                // v6 Wave 1: শেয়ার শিট (WhatsApp/Telegram/SMS — যেকোনো
+                // মেসেজ-পাঠানোর পথ) — send_sms-এর মতোই ড্রাফট-যাচাই।
+                // WhatsApp-এর আলাদা send টুল নেই, মেসেজ এই পথেই যায়।
+                "share_text" -> shareTextWithDraft(a.str("text"))
                 "medicine_reminder" -> {
                     com.saathi.ai.data.MemoryStore(context)
                         .addReminder(a.str("medicine"), a.str("time"))
@@ -338,14 +581,21 @@ class ToolExecutor(private val context: Context) {
                 "screen_tap" -> screenTapVerified(a.str("text"))
                 "screen_tap_at" -> screenTapAtVerified(a.num("x"), a.num("y"))
                 "screen_scroll" -> tools.screenScroll(a.bool("down", true))
-                "screen_type" -> tools.screenType(a.str("text"))
+                // v6 Wave 1: TypingHelper চেইন + যাচাই (আগে service.typeText
+                // এক পথে চলত, ব্যর্থ হলে শুধু "No text field found" বলত)।
+                "screen_type" -> screenTypeVerified(a.str("text"))
                 "screen_zoom" -> tools.screenZoom(a.bool("zoom_in", true))
                 "screen_press" -> tools.screenPress(a.str("key"))
                 "current_app" -> tools.currentApp()
 
                 "call_number" -> tools.callNumber(a.str("number"))
                 "call_contact" -> tools.callContact(a.str("name"))
-                "send_sms" -> tools.sendSms(a.str("number"), a.str("message"))
+                // v6 Wave 1: মেসেজ পাঠানোর আগে ড্রাফট দেখানো + পড়ে শোনানো
+                // বাধ্যতামূলক — প্রথম কলে শুধু ড্রাফট দেখানো হয়, পাঠানো হয়
+                // না; একই কল আবার এলে (ব্যবহারকারীর "হ্যাঁ"-এর পর মডেল
+                // আবার ডাকে) তবেই পাঠানো হয়। ভুল নম্বরে/ভুল লেখা মেসেজ
+                // যাওয়া ঠেকানোর এটাই মূল বাঁধ।
+                "send_sms" -> sendSmsWithDraft(a.str("number"), a.str("message"))
                 "read_recent_sms" -> tools.readRecentSms(a.int("limit", 5))
                 "read_call_log" -> tools.readCallLog(a.int("limit", 5))
                 "read_contacts" -> tools.readContacts(a.int("limit", 8))
@@ -362,9 +612,33 @@ class ToolExecutor(private val context: Context) {
                 "take_photo" -> tools.takePhoto()
                 "latest_photos" -> tools.latestPhotos(a.int("limit", 3))
 
+                // v6 Wave 4 — minimize_to_bubble ওয়্যারিং (Wave 3 শুধু
+                // Registry-তে ঘোষণা করেছিল; Executor-এ case না থাকায়
+                // "Unknown tool" হতো)। বাবলের ছোট ডট দেখানো হয়, সেশন চলতেই
+                // থাকে। Activity-কনটেক্সট হলে টাস্কও পেছনে পাঠানো হয়;
+                // সার্ভিস-কনটেক্সটে (Live পথ) ডট অ্যাপের ওপরে ওঠে, ট্যাপে
+                // আবার বড় হয় — পুরো ব্যাকগ্রাউন্ডিংয়ের জন্য Wave 2-র
+                // in-app onMinimize পথই আসল রুট।
+                "minimize_to_bubble" -> {
+                    val shown = com.saathi.ai.bubble.BubbleService.show(context, minimized = true)
+                    (context as? Activity)?.moveTaskToBack(true)
+                    if (shown) "ছোট করেছি — বাবলের ছোট ডটে নামিয়ে দিয়েছি, সেশন চলতেই থাকবে। ডটে ট্যাপ করলে আবার বড় হবে।"
+                    else "বাবল দেখানো যায়নি — Overlay অনুমতি আছে কি না দেখো (সেটিংস → অ্যাপ → Jimi → অন্য অ্যাপের ওপরে দেখানো)।"
+                }
+                "watch_video" -> videoLab.watch(a.str("path"), a.bool("full_frame", false))
                 "remember" -> {
-                    prefs.remember(a.str("key"), a.str("value"))
-                    "Remembered ${a.str("key")}"
+                    val k = a.str("key")
+                    val v = a.str("value")
+                    if (k.isBlank() || v.isBlank()) {
+                        "কী মনে রাখব সেটা বলো — যেমন «মনে রাখো, আমার বাসা ঢাকায়»।"
+                    } else {
+                        // v6 Wave 4 (N5): kind প্যারাম আগে ফেলে দেওয়া হতো —
+                        // সব মেমরি "fact" হতো, MemoryStore-এর পছন্দ/জায়গা
+                        // অগ্রাধিকার কখনো কাজ করত না। এখন Registry-র kind
+                        // (fact | preference | location | learned) সেভ হয়।
+                        prefs.remember(k, v, a.str("kind").ifBlank { "fact" })
+                        "মনে রাখলাম: $v"
+                    }
                 }
                 "recall" -> prefs.recall().ifEmpty { "Nothing remembered yet" }
 
@@ -627,66 +901,47 @@ class ToolExecutor(private val context: Context) {
 
                 else -> v3Tool(name, a) ?: "Unknown tool: $name"
             }
+            // v6 Wave 1: অ্যাকশনের পর যাচাই (screen_tap-এর যাচাইয়ের
+            // সাধারণ রূপ)। "হয়েছে" বলে ফেরা মানেই হয়েছে নয় — স্ক্রিন/
+            // ফাইল আসলেই বদলেছে কি না দেখা হয়; না বদলালে মডেলকে থামতে
+            // বলা হয়, পরের ধাপে এগোতে নয়।
+            verifyResult(name, a, beforeDump, rawResult)
         } catch (t: Throwable) {
             "Error: ${t.message ?: t.javaClass.simpleName}"
         }
     }
 
     /**
-     * Types into a field that may block normal IME injection (banking apps, some
-     * WebView forms, secure fields). Order: focus → accessibility type → root input →
-     * clipboard + Paste menu. It always reports which route worked.
+     * v6 Wave 1 — TypingHelper চেইনে লেখা (আগের হাতে-লেখা ক্রমের বদলে)।
+     *
+     * আগের root cause: fillField নিজে focus → typeText → root → clipboard+
+     * Paste সাজাত, কিন্তু কোনো ধাপেই ঘরে লেখা গেল কি না যাচাই করত না —
+     * রুট `input text` সফল বললেই "লিখেছি" ফিরত, আর পেস্ট মেনু না খুললে
+     * ক্লিপবোর্ডে লেখা রেখে ব্যবহারকারীকে ছেড়ে দিত। এখন চেইন, যাচাই আর
+     * ব্যর্থতার সুনির্দিষ্ট কারণ — সব TypingHelper-এ এক জায়গায়।
      */
     private fun fillField(label: String, text: String): String {
         val svc = JimiAccessibilityService.instance
-            ?: return "Accessibility বন্ধ — ফিল্ডে লেখা যাবে না"
+            ?: return "Accessibility বন্ধ — ফিল্ডে লেখা যাবে না। " +
+                "সেটিংস → Accessibility → Downloaded services → Jimi চালু করো।"
         if (text.isBlank()) return "কী লিখবে সেটা বলো"
-
-        val bounds = if (label.isBlank()) null else svc.boundsOf(label)
-        if (label.isNotBlank() && bounds == null) {
-            return "«$label» নামের ফিল্ড স্ক্রিনে পাওয়া যায়নি। screen_look বা read_screen দিয়ে দেখে " +
-                "ঠিক লেবেল বলো।"
-        }
-        if (bounds != null) {
-            svc.gestures.humanTap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
-            Thread.sleep(500)
-        }
-
-        if (svc.typeText(text)) return "ফিল্ডে লিখেছি${if (label.isBlank()) "" else " («$label»)"}"
-
-        val rootTyped = if (com.saathi.ai.access.RootBridge.available()) {
-            com.saathi.ai.access.RootBridge.inputText(text).ok
-        } else false
-        if (rootTyped) return "ফিল্ডে লিখেছি (রুট ইনপুট দিয়ে) — সাধারণ টাইপিং ব্লক ছিল"
-
-        // last resort: clipboard + the field's own Paste menu
-        val clipped = smart.copy(text)
-        if (bounds != null) {
-            svc.gestures.longPress(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 720)
-        } else {
-            svc.gestures.longPress(svc.screenWidth() / 2f, svc.screenHeight() / 2f, 720)
-        }
-        Thread.sleep(700)
-        val pasted = svc.tapByText("Paste") || svc.tapByText("পেস্ট") ||
-            svc.tapByText("Paste as plain text")
-        return if (pasted) "পেস্ট মেনু থেকে বসিয়েছি ($clipped)"
-        else "এই ফিল্ড টাইপও নেয় না, পেস্ট মেনুও খোলেনি। টেক্সট ক্লিপবোর্ডে রেখেছি ($clipped) — " +
-            "তুমি একবার চেপে ধরে Paste চাপো, অথবা রুট থাকলে root_input(text) চেষ্টা করব।"
+        return TypingHelper.type(svc, text, label.ifBlank { null }).toBangla(label.ifBlank { null })
     }
 
-    /** Pastes whatever is on the clipboard into a named field. */
+    /** Pastes whatever is on the clipboard into a named field (যাচাইসহ)। */
     private fun pasteInto(label: String): String {
-        val svc = JimiAccessibilityService.instance ?: return "Accessibility বন্ধ"
-        val bounds = if (label.isBlank()) null else svc.boundsOf(label)
-        if (label.isNotBlank() && bounds == null) return "«$label» ফিল্ড পাওয়া যায়নি"
-        val x = bounds?.centerX()?.toFloat() ?: svc.screenWidth() / 2f
-        val y = bounds?.centerY()?.toFloat() ?: svc.screenHeight() / 2f
-        svc.gestures.humanTap(x, y)
-        Thread.sleep(400)
-        svc.gestures.longPress(x, y, 720)
-        Thread.sleep(700)
-        val pasted = svc.tapByText("Paste") || svc.tapByText("পেস্ট") || svc.tapByText("Paste as plain text")
-        return if (pasted) "পেস্ট করেছি" else "পেস্ট মেনু খোলেনি — ক্লিপবোর্ডের লেখা: ${smart.paste()}"
+        val svc = JimiAccessibilityService.instance
+            ?: return "Accessibility বন্ধ — পেস্ট করা যাবে না। " +
+                "সেটিংস → Accessibility → Downloaded services → Jimi চালু করো।"
+        return TypingHelper.paste(svc, label.ifBlank { null }).toBangla(label.ifBlank { null })
+    }
+
+    /** screen_type-এর যাচাইসহ রূপ — ফোকাসড ঘরে TypingHelper চেইনে লেখে। */
+    private fun screenTypeVerified(text: String): String {
+        val svc = JimiAccessibilityService.instance
+            ?: return "Accessibility বন্ধ — টাইপ করা যাবে না"
+        if (text.isBlank()) return "কী লিখবে সেটা বলো"
+        return TypingHelper.typeIntoFocused(svc, text).toBangla(null)
     }
 
     /**
@@ -708,7 +963,7 @@ class ToolExecutor(private val context: Context) {
         val after = svc.dumpScreen()
         val textGone = before.contains(text, ignoreCase = true) &&
             !after.contains(text, ignoreCase = true)
-        return if (after != before || textGone) {
+        return if (stableDump(after) != stableDump(before) || textGone) {
             "$result — যাচাই হয়েছে (ট্যাপের পর স্ক্রিন বদলেছে)"
         } else {
             "$result — যাচাই হয়নি (ট্যাপের পর স্ক্রিন বদলায়নি; ট্যাপটি আসলে কাজ করেছে " +
@@ -725,7 +980,7 @@ class ToolExecutor(private val context: Context) {
         if (!result.startsWith("Tapped")) return result
         Thread.sleep(700)
         val after = svc.dumpScreen()
-        return if (after != before) {
+        return if (stableDump(after) != stableDump(before)) {
             "$result — যাচাই হয়েছে (ট্যাপের পর স্ক্রিন বদলেছে)"
         } else {
             "$result — যাচাই হয়নি (ট্যাপের পর স্ক্রিন বদলায়নি; ট্যাপটি আসলে কাজ করেছে কি না নিশ্চিত নয়)"
@@ -1037,5 +1292,9 @@ class ToolExecutor(private val context: Context) {
 
     companion object {
         private const val DUPLICATE_WINDOW_MS = 12_000L
+        /** পরিকল্পনা ঘোষণার পর থামার জন্য অপেক্ষা — ৩ সেকেন্ড। */
+        private const val PLAN_WAIT_MS = 3_000L
+        /** মেসেজ ড্রাফটের মেয়াদ — ৫ মিনিট। */
+        private const val DRAFT_TTL_MS = 5 * 60_000L
     }
 }

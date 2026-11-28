@@ -80,9 +80,37 @@ object ApprovalGate {
         "subscribe", "order", "booking", "location share", "clipboard", "settings"
     )
 
+    /**
+     * v6 Wave 4 — টুলের নামেই ঝুঁকি। নামগুলো ToolRegistry-তে ঘোষিত আসল
+     * টুল-নাম (যাচাই করা)। BLOCKED সেটের নামগুলো এখনো রেজিস্ট্রিতে নেই —
+     * ওই নামের টুল এলে যাতে গেট আগেই ধরে, তাই আগাম তালিকা; শব্দ-তালিকাও
+     * (otp/পাসওয়ার্ড বদল/…) একই কাজ করে।
+     */
+    private val blockedToolNames = setOf(
+        "read_otp", "type_otp", "change_password", "reset_password",
+        "confirm_payment", "final_payment", "factory_reset"
+    )
+
+    /** HIGH — অনুমোদন ছাড়া কখনো চলে না (ToolExecutor-এর EXTERNAL_EFFECT_TOOLS-এর সঙ্গে মিলিয়ে)। */
+    private val highToolNames = setOf(
+        "send_sms", "call_number", "call_contact",
+        "delete_file", "move_file",
+        "share_text", "share_file", "share_image_file",
+        "upi_pay", "install_apk", "app_control",
+        "root_exec", "shizuku_exec", "shizuku_grant", "system_setting_put",
+        "root_grant_self", "root_enable_accessibility", "root_default_assistant"
+    )
+
     /** Risk of an action, judged from the tool name and its human-readable detail. */
     fun classify(action: String, detail: String = ""): Risk {
-        val hay = "$action $detail".lowercase()
+        // v6 Wave 4 — টুল-নাম ভিত্তিক তালিকা (Wave 1-র root cause: শব্দ-মেলানো
+        // "send_sms"-কে ধরতে পারে না — "send_sms"-এ "send sms" শব্দ নেই বলে
+        // HIGH কাজ LOW হয়ে গেট এড়িয়ে যেত)। নামে আন্ডারস্কোর থাকলে শব্দ-মেলানোর
+        // আগে সেটা স্পেসে বদলে নেওয়া হয়, আর নিচের নামের সেট সরাসরি মেলে।
+        val token = action.trim().lowercase().split(Regex("[\\s,]+")).firstOrNull().orEmpty()
+        if (token in blockedToolNames) return Risk.BLOCKED
+        if (token in highToolNames) return Risk.HIGH
+        val hay = "$action $detail".lowercase().replace('_', ' ')
         return when {
             blockedWords.any { hay.contains(it) } -> Risk.BLOCKED
             highWords.any { hay.contains(it) } -> Risk.HIGH

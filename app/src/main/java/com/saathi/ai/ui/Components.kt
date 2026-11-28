@@ -399,7 +399,7 @@ fun NowBar(state: com.saathi.ai.live.SessionState, modifier: Modifier = Modifier
                         )
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text("$progress%", color = tone, fontSize = 12.sp)
+                    Text("$progress%", color = tone, fontSize = 14.sp)
                 }
             }
             Text(

@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import com.saathi.ai.live.SessionHub
 import java.io.ByteArrayOutputStream
 
 /**
@@ -128,6 +129,13 @@ class ScreenFrameSource(private val context: Context) {
         }
 
         isRunning = virtualDisplay != null
+        if (isRunning) {
+            // "ভিডিও দেখছি" অবস্থা জানানো: screenOn-ই সেই সংকেত — HomeScreen-এ
+            // «স্ক্রিন দেখা হচ্ছে» পিল ওঠে, আর প্রতিটা ফ্রেম Live মডেলের কাছে
+            // যায়। SessionHub.currentAction-এ আলাদা «ভিডিও দেখছি» লাইন চাইলে
+            // SessionHub.kt-এ screenOn শাখা লাগবে (Wave 1/2-র ফাইল, এখানে নয়)।
+            SessionHub.update { it.copy(screenOn = true) }
+        }
         return isRunning
     }
 
@@ -169,6 +177,7 @@ class ScreenFrameSource(private val context: Context) {
 
     private fun stopInternal(notify: Boolean) {
         isRunning = false
+        SessionHub.update { it.copy(screenOn = false) }
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { imageReader?.close() }
@@ -185,13 +194,15 @@ class ScreenFrameSource(private val context: Context) {
 
     companion object {
         /**
-         * v5 যাচাই: Live API ভিডিও সর্বোচ্চ 1fps নেয়, তাই FRAME_INTERVAL_MS
-         * 1000ms-ই থাকল। 720px চওড়ায় ফোনের ছোট লেখা পড়া যেত না বলে
-         * TARGET_WIDTH 720 → 960 (JPEG 72) — এক ফ্রেমে ~2 গুণ বাইট, কিন্তু
-         * সেকেন্ডে 1 ফ্রেম বলে ব্যান্ডউইথ এখনো সামান্য।
+         * v6 Wave 3: ফ্রেম রেট 1fps → 2fps (FRAME_INTERVAL_MS 1000 → 500)।
+         * হালকাই আছে — JPEG মান 72 ও TARGET_WIDTH 960 অপরিবর্তিত, শুধু
+         * সেকেন্ডে ফ্রেম দ্বিগুণ (ব্যান্ডউইথ ~2 গুণ, তবু সামান্য)। লাইভ
+         * স্ট্রিম/স্ক্রিন ভিডিওতে চলাচল এখন কম আটকে দেখাবে। নোট: Live API
+         * সার্ভার-পাশে ফ্রেম থ্রটল করলে কার্যকর রেট কম হতে পারে — সেটা
+         * সার্ভারের সিদ্ধান্ত, এখান থেকে জোর করা যায় না।
          */
         private const val TARGET_WIDTH = 960
         private const val JPEG_QUALITY = 72
-        private const val FRAME_INTERVAL_MS = 1_000L
+        private const val FRAME_INTERVAL_MS = 500L
     }
 }

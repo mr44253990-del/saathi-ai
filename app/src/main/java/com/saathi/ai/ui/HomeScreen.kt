@@ -3,12 +3,7 @@ package com.saathi.ai.ui
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,7 +13,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,9 +29,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,16 +43,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.saathi.ai.data.SecurePrefs
+import com.saathi.ai.data.TaskHistory
 import com.saathi.ai.live.Phase
 import com.saathi.ai.live.SessionState
 import com.saathi.ai.ui.theme.jimi
 import com.saathi.ai.ui.theme.LocalJimi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+/**
+ * v6 Wave 2 — home, redesigned around the doll.
+ *
+ * Layout, top → bottom: header (max 3 icons) → one big status card
+ * (connection / voice / memory at a glance) → the DollOrb in the centre
+ * (tap it to talk) → one big talk button → NowBar → transcript →
+ * recent tasks → memory glimpse → simple navigation row.
+ *
+ * Kept light on purpose: no full-screen glow gradients, no infinite
+ * pulsing button, no horizontal capability strip — the idle orb only
+ * breathes and blinks (see [DollOrb]). Recent tasks and the memory
+ * glimpse load once, off the UI thread.
+ */
 @Composable
 fun HomeScreen(
     state: SessionState,
@@ -89,18 +103,38 @@ fun HomeScreen(
 ) {
     val p = jimi
     val theme = LocalJimi.current
+    val context = LocalContext.current
     var text by remember { mutableStateOf("") }
 
     val running = state.phase != Phase.IDLE &&
         state.phase != Phase.ENDED &&
         state.phase != Phase.ERROR
 
-    SaathiBackground(glow = true) {
+    // Recent tasks + memory glimpse: one IO read each when home appears.
+    var recentTasks by remember { mutableStateOf<List<TaskHistory.Record>>(emptyList()) }
+    var memoryLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            recentTasks = runCatching { TaskHistory(context).recent(5) }.getOrDefault(emptyList())
+            memoryLines = runCatching { SecurePrefs(context).recall() }
+                .getOrDefault("")
+                .lines().filter { it.isNotBlank() }.take(3)
+        }
+    }
+
+    // One tap on the doll (or the big button) starts talking; without a key
+    // or mic permission it goes to Settings instead of failing silently.
+    val talk: () -> Unit = {
+        if (configured && hasMicPermission) onStart() else onOpenSettings()
+    }
+
+    SaathiBackground(glow = false) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
         ) {
 
@@ -135,7 +169,6 @@ fun HomeScreen(
                 Spacer(Modifier.width(8.dp))
 
                 // Header holds at most 3 options (hub, minimize, settings).
-                // Memory and new chat moved to the capability strip below.
                 CircleIcon(SaathiIcons.Games, "হাব") { onOpenHub() }
                 Spacer(Modifier.width(6.dp))
                 CircleIcon(SaathiIcons.Minimize, "মিনিমাইজ") { onMinimize() }
@@ -143,30 +176,45 @@ fun HomeScreen(
                 CircleIcon(SaathiIcons.Settings, "সেটিংস") { onOpenSettings() }
             }
 
-            // ------------------------------------------------------------ orb stage
+            Spacer(Modifier.height(14.dp))
+
+            // ------------------------------------------------------------ status card
+            HomeStatusCard(
+                phase = state.phase,
+                configured = configured,
+                hasMicPermission = hasMicPermission,
+                hotwordOn = hotwordOn,
+                bubbleOn = bubbleOn,
+                memoryCount = memoryLines.size
+            )
+
+            Spacer(Modifier.height(18.dp))
+
+            // ------------------------------------------------------------ doll stage
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
                 val orbScale by animateFloatAsState(
-                    targetValue = if (running) 1f else 0.94f,
+                    targetValue = if (running) 1f else 0.96f,
                     animationSpec = tween(600),
                     label = "orbScale"
                 )
-                JimiOrb(
+                DollOrb(
                     phase = state.phase,
                     level = state.level,
                     intensity = orbIntensity,
-                    modifier = Modifier.size((306 * orbScale).dp)
+                    modifier = Modifier
+                        .size((272 * orbScale).dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !running, onClickLabel = "কথা বলো") { talk() }
                 )
 
                 if (state.cameraOn && cameraPreviewView != null) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .size(96.dp)
+                            .size(110.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .border(1.5.dp, p.secondary.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                     ) {
@@ -179,7 +227,7 @@ fun HomeScreen(
                                 .background(Color(0xCC000000))
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
-                            Text("LIVE", color = p.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("LIVE", color = p.secondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -195,8 +243,6 @@ fun HomeScreen(
                     )
                 }
 
-                // Live work is shown by the single NowBar below the orb stage —
-                // no second tool pill here (one pattern, not two).
                 if (!accessibilityOn) {
                     Box(
                         modifier = Modifier
@@ -216,36 +262,61 @@ fun HomeScreen(
                 }
             }
 
-            // ------------------------------------------------------------ capability strip
+            Spacer(Modifier.height(18.dp))
+
+            // ------------------------------------------------------------ talk / dock
             if (!running) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    MiniCard(SaathiIcons.Task, "কাজের তালিকা") { onOpenTasks() }
-                    MiniCard(SaathiIcons.Terminal, "টার্মিনাল/রুট") { onOpenHub() }
-                    MiniCard(SaathiIcons.Grid, "অ্যাপ চালায়") { onOpenHub() }
-                    MiniCard(SaathiIcons.Gallery, "ছবি বোঝে") { onOpenHub() }
-                    MiniCard(SaathiIcons.Videocam, "ভিডিও দেখে") { onOpenHub() }
-                    MiniCard(SaathiIcons.Draw, "হাতে লেখে") { onOpenDraw() }
-                    MiniCard(SaathiIcons.Brain, "মনে রাখে") { onOpenMemory() }
-                    MiniCard(SaathiIcons.Add, "নতুন চ্যাট") { onNewChat() }
+                    // Static gradient button (no infinite glow animation — lag).
+                    GradientButton(
+                        text = if (configured) "কথা বলো" else "API Key সেট করো",
+                        icon = SaathiIcons.Mic,
+                        onClick = talk
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ToggleChip("ফ্লোটিং বাবল", bubbleOn, onToggleBubble)
+                        ToggleChip("\"হেই Jimi\"", hotwordOn, onToggleHotword)
+                    }
                 }
+            } else {
+                ControlDock(
+                    state = state,
+                    textOpen = textOpen,
+                    text = text,
+                    onText = { text = it },
+                    onToggleText = { onTextOpenChange(!textOpen) },
+                    onSend = {
+                        if (text.isNotBlank()) {
+                            onSendText(text); text = ""; onTextOpenChange(false)
+                        }
+                    },
+                    onMic = onToggleMic,
+                    onCamera = onToggleCamera,
+                    onSwitchCamera = onSwitchCamera,
+                    onScreen = onToggleScreen,
+                    onBubble = onMinimize,
+                    onEnd = onEnd
+                )
             }
+
+            Spacer(Modifier.height(14.dp))
 
             // ------------------------------------------------------------ now bar
             // Requirement: whatever Jimi is working on must be visible inside the app
             // too — the same state the bubble renders outside.
-            NowBar(state, Modifier.fillMaxWidth().padding(bottom = 10.dp))
+            NowBar(state, Modifier.fillMaxWidth())
+
+            Spacer(Modifier.height(12.dp))
 
             // ------------------------------------------------------------ transcript
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(92.dp),
+                    .height(76.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
@@ -275,68 +346,259 @@ fun HomeScreen(
                 }
             }
 
-            // ------------------------------------------------------------ quick chips
-            if (!running) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    QuickChip("ইউটিউবে গান চালাও") { onSendText("ইউটিউবে গান চালাও") }
-                    QuickChip("মাকে ফোন দাও") { onSendText("মাকে ফোন দাও") }
-                    QuickChip("আজকের আবহাওয়া") { onSendText("আজকের আবহাওয়া বলো") }
-                    QuickChip("নিচে স্ক্রল করো") { onSendText("নিচে স্ক্রল করো") }
-                    QuickChip("মনে রাখো আমি সাভারে থাকি") { onSendText("মনে রাখো আমি সাভারে থাকি") }
-                    QuickChip("একটা ছবি আঁকো") { onOpenDraw() }
+            Spacer(Modifier.height(16.dp))
+
+            // ------------------------------------------------------------ recent tasks
+            SectionHeader(title = "সাম্প্রতিক কাজ", actionLabel = "সব দেখো", onAction = onOpenTasks)
+            Spacer(Modifier.height(8.dp))
+            if (recentTasks.isEmpty()) {
+                Text(
+                    "এখনো কোনো কাজের ইতিহাস নেই — কিছু করতে বললেই এখানে দেখাবে।",
+                    color = p.textMuted,
+                    fontSize = 14.sp,
+                    lineHeight = 21.sp
+                )
+            } else {
+                recentTasks.forEach { record ->
+                    RecentTaskRow(record = record, onClick = onOpenTasks)
+                    Spacer(Modifier.height(8.dp))
                 }
             }
 
-            // ------------------------------------------------------------ dock
-            if (!running) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    StartButton(
-                        label = if (configured) "কথা বলো" else "API Key সেট করো",
-                        enabled = true,
-                        onClick = if (configured && hasMicPermission) onStart else onOpenSettings
+            Spacer(Modifier.height(18.dp))
+
+            // ------------------------------------------------------------ memory glimpse
+            SectionHeader(title = "মনে রাখা কথা", actionLabel = "মেমরি", onAction = onOpenMemory)
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                    .clickable { onOpenMemory() }
+                    .padding(14.dp)
+            ) {
+                if (memoryLines.isEmpty()) {
+                    Text(
+                        "এখনো কিছু মনে নেই। কথা বলার সময় Jimi নিজেই মনে রাখার মতো তথ্য সেভ করবে।",
+                        color = p.textMuted,
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ToggleChip("ফ্লোটিং বাবল", bubbleOn, onToggleBubble)
-                        ToggleChip("\"হেই Jimi\"", hotwordOn, onToggleHotword)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        memoryLines.forEach { line ->
+                            Text(
+                                line,
+                                color = p.textPrimary.copy(alpha = 0.88f),
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
+                                maxLines = 2
+                            )
+                        }
                     }
                 }
-            } else {
-                ControlDock(
-                    state = state,
-                    textOpen = textOpen,
-                    text = text,
-                    onText = { text = it },
-                    onToggleText = { onTextOpenChange(!textOpen) },
-                    onSend = {
-                        if (text.isNotBlank()) {
-                            onSendText(text); text = ""; onTextOpenChange(false)
-                        }
-                    },
-                    onMic = onToggleMic,
-                    onCamera = onToggleCamera,
-                    onSwitchCamera = onSwitchCamera,
-                    onScreen = onToggleScreen,
-                    onBubble = onMinimize,
-                    onEnd = onEnd
-                )
             }
+
+            Spacer(Modifier.height(18.dp))
+
+            // ------------------------------------------------------------ simple navigation
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NavTile(SaathiIcons.Brain, "মেমরি", Modifier.weight(1f)) { onOpenMemory() }
+                NavTile(SaathiIcons.Task, "কাজের তালিকা", Modifier.weight(1f)) { onOpenTasks() }
+                NavTile(SaathiIcons.Games, "হাব", Modifier.weight(1f)) { onOpenHub() }
+                NavTile(SaathiIcons.Draw, "আঁকো", Modifier.weight(1f)) { onOpenDraw() }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NavTile(SaathiIcons.Add, "নতুন চ্যাট", Modifier.weight(1f)) { onNewChat() }
+                NavTile(SaathiIcons.Settings, "সেটিংস", Modifier.weight(1f)) { onOpenSettings() }
+                Spacer(Modifier.weight(2f))
+            }
+
+            Spacer(Modifier.height(26.dp))
         }
     }
 }
 
 // ---------------------------------------------------------------- pieces
+
+/** One big status card: connection, voice and memory at a glance. */
+@Composable
+private fun HomeStatusCard(
+    phase: Phase,
+    configured: Boolean,
+    hasMicPermission: Boolean,
+    hotwordOn: Boolean,
+    bubbleOn: Boolean,
+    memoryCount: Int
+) {
+    val p = jimi
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color.White.copy(alpha = 0.055f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        StatusRow(
+            dotColor = phaseColor(phase),
+            title = "সংযোগ",
+            value = when {
+                !configured -> "API Key দেওয়া হয়নি"
+                else -> phaseLabel(phase)
+            }
+        )
+        StatusRow(
+            dotColor = if (hasMicPermission) p.secondary else Color(0xFFFFB86B),
+            title = "কণ্ঠ",
+            value = when {
+                !hasMicPermission -> "মাইক্রোফোনের অনুমতি দরকার"
+                hotwordOn -> "\"হেই Jimi\" চালু"
+                else -> "মাইক প্রস্তুত — বোতামে চাপ দিয়ে বলো"
+            }
+        )
+        StatusRow(
+            dotColor = if (bubbleOn) p.secondary else p.textMuted,
+            title = "মেমরি",
+            value = if (memoryCount == 0) "এখনো কিছু মনে নেই"
+            else "$memoryCount টি মনে রাখা কথা" +
+                if (bubbleOn) " · বাবল চালু" else ""
+        )
+    }
+}
+
+@Composable
+private fun StatusRow(dotColor: Color, title: String, value: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            title,
+            color = jimi.textMuted,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.width(64.dp)
+        )
+        Text(
+            value,
+            color = jimi.textPrimary.copy(alpha = 0.92f),
+            fontSize = 14.sp,
+            maxLines = 2
+        )
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, actionLabel: String, onAction: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            title,
+            color = jimi.textPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            actionLabel,
+            color = jimi.secondary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable { onAction() }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun RecentTaskRow(record: TaskHistory.Record, onClick: () -> Unit) {
+    val p = jimi
+    val dot = when {
+        record.status.contains("DONE") -> Color(0xFF34D399)
+        record.status.contains("FAILED") || record.status.contains("BLOCKED") -> Color(0xFFFF6B81)
+        else -> Color(0xFFFFB86B)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dot)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                record.goal.ifBlank { "কাজ" },
+                color = p.textPrimary.copy(alpha = 0.92f),
+                fontSize = 14.sp,
+                maxLines = 1
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "${record.status} · ${record.seconds} সে.",
+                color = p.textMuted,
+                fontSize = 14.sp,
+                maxLines = 1
+            )
+        }
+        Icon(
+            SaathiIcons.ArrowRight,
+            contentDescription = null,
+            tint = p.textMuted,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun NavTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+            .clickable { onClick() }
+            .padding(vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(icon, contentDescription = null, tint = jimi.secondary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(6.dp))
+        Text(label, color = jimi.textPrimary.copy(alpha = 0.9f), fontSize = 14.sp)
+    }
+}
 
 @Composable
 private fun CircleIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
@@ -375,20 +637,6 @@ private fun Pill(
 }
 
 @Composable
-private fun QuickChip(label: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.055f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(50))
-            .clickable { onClick() }
-            .padding(horizontal = 13.dp, vertical = 8.dp)
-    ) {
-        Text(label, color = jimi.textMuted, fontSize = 14.sp)
-    }
-}
-
-@Composable
 private fun ToggleChip(label: String, on: Boolean, onClick: () -> Unit) {
     val p = jimi
     Row(
@@ -417,38 +665,6 @@ private fun ToggleChip(label: String, on: Boolean, onClick: () -> Unit) {
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium
         )
-    }
-}
-
-@Composable
-private fun StartButton(label: String, enabled: Boolean, onClick: () -> Unit) {
-    val p = jimi
-    val transition = rememberInfiniteTransition(label = "start")
-    val glow by transition.animateFloat(
-        0.72f, 1f,
-        infiniteRepeatable(tween(1700, easing = LinearEasing), RepeatMode.Reverse),
-        label = "glow"
-    )
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        p.primary.copy(alpha = 0.80f + 0.20f * glow),
-                        p.secondary.copy(alpha = 0.74f + 0.22f * glow)
-                    )
-                )
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 34.dp, vertical = 16.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(SaathiIcons.Mic, null, tint = Color.White, modifier = Modifier.size(19.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(label, color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
-        }
     }
 }
 
@@ -624,28 +840,10 @@ fun toolLabel(tool: String): String = when (tool) {
 private fun hintFor(phase: Phase, configured: Boolean, mic: Boolean): String = when {
     !configured -> "শুরু করতে সেটিংসে তোমার Gemini API Key দাও।"
     !mic -> "কথা বলার জন্য মাইক্রোফোনের অনুমতি দরকার।"
-    phase == Phase.IDLE -> "«হেই Jimi» বলো, বা নিচের বোতামে চাপ দাও।"
+    phase == Phase.IDLE -> "«হেই Jimi» বলো, বা পুতুলটায় চাপ দাও।"
     phase == Phase.LISTENING -> "বলো — ইউটিউবে গান, মাকে ফোন, স্ক্রল করো…"
     phase == Phase.SPEAKING -> "চাইলে মাঝপথে থামিয়ে দিতে পারো।"
     phase == Phase.THINKING -> "কাজ করছি…"
     phase == Phase.RECONNECTING -> "সংযোগ আবার জোড়া লাগাচ্ছি…"
     else -> ""
-}
-
-/** Small illustrated tile: emoji + label, used for the capability strip. */
-@Composable
-private fun MiniCard(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 11.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = jimi.secondary, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(label, color = jimi.textPrimary.copy(alpha = 0.85f), fontSize = 14.sp)
-    }
 }

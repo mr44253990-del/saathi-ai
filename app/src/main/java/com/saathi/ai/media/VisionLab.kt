@@ -96,6 +96,23 @@ class VisionLab(private val context: Context) {
         }
     }
 
+    /**
+     * v6 Wave 3 — ভিডিওর এক ফ্রেমের পুরো বর্ণনা (VideoLab.watch-এর সঙ্গে
+     * জোড়া): JPEG বাইট ফাইলে লিখে [describeFull] চালানো হয় — OCR (লেখা)
+     * + বস্তু + অফলাইন তথ্য এক রিপোর্টে। API কী না থাকলে describeFull
+     * নিজেই সেটা বলে, শুধু অফলাইন অংশ দেয়।
+     */
+    fun describeVideoFrame(jpeg: ByteArray, label: String = "ভিডিও ফ্রেম"): String {
+        val f = File(outDir, "video-frame-${System.currentTimeMillis()}.jpg")
+        return try {
+            FileOutputStream(f).use { it.write(jpeg) }
+            "— $label-এর পুরো বর্ণনা —\n" + describeFull(f.absolutePath)
+        } catch (t: Throwable) {
+            ErrorCenter.logThrow("media", "ভিডিও ফ্রেম বর্ণনা ব্যর্থ", t)
+            "ব্যর্থ: ভিডিও ফ্রেম বর্ণনা করা যায়নি (${t.message})"
+        }
+    }
+
     /** Side-by-side comparison of two images. */
     fun compare(pathA: String, pathB: String, question: String = "পার্থক্যগুলো কী?"): String {
         val a = File(pathA); val b = File(pathB)
@@ -343,6 +360,7 @@ class VisionLab(private val context: Context) {
         appendLine("• ocr: ছবি থেকে লেখা হুবহু বের করা (মডেল দরকার)")
         appendLine("• detect: কী কী আছে, কোথায়, কতটা জায়গা জুড়ে (মডেল দরকার)")
         appendLine("• describeFull: OCR + বস্তু বর্ণনা + অফলাইন তথ্য এক রিপোর্টে (মডেল দরকার; কী না থাকলে শুধু অফলাইন অংশ)")
+        appendLine("• describeVideoFrame: ভিডিওর এক ফ্রেমের পুরো বর্ণনা (VideoLab.watch-এর সঙ্গে জোড়া)")
         appendLine("• compare: দুটি ছবির পার্থক্য (মডেল দরকার)")
         appendLine("• enhance: আপস্কেল + কনট্রাস্ট + শার্পেন (অফলাইন)")
         appendLine("• removeBackground: কোণা থেকে ফ্লাড-ফিল করে স্বচ্ছ PNG (অফলাইন)")

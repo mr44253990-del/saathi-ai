@@ -498,8 +498,10 @@ object ToolRegistry {
         )
         list += fn(
             "video_frames",
-            "Extract still frames from a video and show them to the model, so Jimi can actually watch the clip.",
-            mapOf("path" to ("STRING" to "Video path"), "frames" to ("NUMBER" to "1-6")),
+            "Extract still frames from a video and show them to the model, so Jimi can actually watch the clip. " +
+                "«এই ভিডিওটা দেখো» বললে watch_video ডাকো; শুধু কয়েকটা ফ্রেম চাইলে এটা — 10 ফ্রেম পর্যন্ত। " +
+                "ফ্রেম দেখে শব্দ বোঝা যায় না; অডিওর খবর জানতে audio_track ডাকো।",
+            mapOf("path" to ("STRING" to "Video path"), "frames" to ("NUMBER" to "1-10, default 10")),
             listOf("path")
         )
         list += fn(
@@ -613,14 +615,28 @@ object ToolRegistry {
         // ---- memory
         list += fn(
             "remember",
-            "Save an important fact about the user so it is remembered in future sessions.",
+            "ব্যবহারকারী «মনে রাখো» বললে সঙ্গে সঙ্গে এটাই ডাকো — key/value দিলে তথ্যটি ফোনে সেভ হয়, আর সেভ হলে উত্তরে বাংলায় বলো «মনে রাখলাম: <value>»। " +
+                "নাম, পছন্দ, ঠিকানা, নিয়ম বা অভ্যাসের মতো গুরুত্বপূর্ণ তথ্য শুনলে নিজে থেকে সেভের প্রস্তাব দাও («এটা কি মনে রাখব?») — " +
+                "তবে দরকার না হলে সেভ করো না, আর পাসওয়ার্ড/OTP/কার্ড নম্বর/পিন কখনো সেভ করো না। সেভ করা তথ্য প্রতিটা নতুন সেশনে একবার নিজে থেকেই আসে।",
             mapOf(
-                "key" to ("STRING" to "Short label"),
-                "value" to ("STRING" to "The fact")
+                "key" to ("STRING" to "Short label, e.g. বাসা"),
+                "value" to ("STRING" to "The fact to remember"),
+                "kind" to ("STRING" to "Optional: fact (default) | preference | location | learned")
             ),
             listOf("key", "value")
         )
-        list += fn("recall", "Read back everything Jimi has remembered about the user.")
+        list += fn(
+            "recall",
+            "চ্যাটের মাঝে মনে-রাখা তথ্য আবার পড়ো। মেমরি সেশন শুরুতে একবারই দেওয়া হয় — প্রতিটা টার্নে নয়; " +
+                "সেশনের মাঝে কিছু মনে করতে হলে এটাই ডাকো, আবার সেশন শুরুর মতো পুরো মেমরি চাইবে না।"
+        )
+        // v6 Wave 3: minimize — executor wiring Wave 1/2-র; registry ঘোষণা এখানে।
+        list += fn(
+            "minimize_to_bubble",
+            "Jimi-কে ছোট করো / মিনিমাইজ করো — ফ্লোটিং বাবলের ছোট ডটে নামিয়ে দাও। " +
+                "ব্যবহারকারী «মিনিমাইজ করো / ছোট করো / বাবলে নাও» বললে এটাই ডাকবে, অ্যাপ খুলবে না। " +
+                "সেশন চলতেই থাকবে, শুধু স্ক্রিন ছোট ডট হবে; ডটে ট্যাপ করলে আবার বড় হয়।"
+        )
 
         // ---- misc
         list += fn(
@@ -1153,7 +1169,16 @@ object ToolRegistry {
         list += fn("audio_transcribe", "Speech to text for an audio file.", mapOf("path" to ("STRING" to "Audio path")), listOf("path"))
         list += fn("audio_summarize", "Transcribe an audio file then summarize it.", mapOf("path" to ("STRING" to "Audio path")), listOf("path"))
         list += fn("audio_speakers", "Transcribe with speaker labels (model inference, not voiceprint diarisation).", mapOf("path" to ("STRING" to "Audio path")), listOf("path"))
-        list += fn("video_summary", "Understand and summarize a video (whole file if small, sampled frames if large).", mapOf("path" to ("STRING" to "Video path")), listOf("path"))
+        list += fn("video_summary", "Understand and summarize a video: 10 sampled frames with timestamps + duration + whether it has an audio track (whole file if small). The audio itself is NOT transcribed — never describe sounds from frames.", mapOf("path" to ("STRING" to "Video path")), listOf("path"))
+        // v6 Wave 3: «এই ভিডিওটা দেখো»-র একটাই পথ — 10 ফ্রেম + দৈর্ঘ্য + অডিও আছে কি না।
+        // Executor wiring Wave 1/2-র; VideoLab.watch() রিপোর্ট বানায়।
+        list += fn(
+            "watch_video",
+            "«এই ভিডিওটা দেখো» বললে এটাই ডাকবে: ভিডিওর 10টি ফ্রেম + দৈর্ঘ্য + অডিও ট্র্যাক আছে কি না — এক রিপোর্টে। " +
+                "ভিডিওর অডিও transcribe করা হয় না; ফ্রেম দেখে শব্দ সম্পর্কে অনুমান করবে না, শুধু «অডিও আছে/নেই» বলবে।",
+            mapOf("path" to ("STRING" to "Video path")),
+            listOf("path")
+        )
         list += fn("video_scenes", "Detect scene changes with timestamps (on-device histogram comparison).", mapOf("path" to ("STRING" to "Video path"), "threshold" to ("NUMBER" to "0.1..0.5, default 0.24")), listOf("path"))
         list += fn("video_subtitles", "Extract visible captions from a video into an .srt file.", mapOf("path" to ("STRING" to "Video path")), listOf("path"))
         list += fn("video_frame", "Save one frame of a video as JPEG.", mapOf("path" to ("STRING" to "Video path"), "at_seconds" to ("NUMBER" to "Timestamp")), listOf("path"))
@@ -1246,7 +1271,7 @@ object ToolRegistry {
         লেখা বসানো: fill_field, paste_into।
         open_app, open_url, search_youtube, play_on_youtube, read_screen, screen_tap,
         screen_tap_at, screen_scroll, screen_type, screen_zoom, screen_press, current_app,
-        call_number, call_contact, send_sms, read_recent_sms, read_call_log, read_contacts,
+        minimize_to_bubble, call_number, call_contact, send_sms, read_recent_sms, read_call_log, read_contacts,
         toggle_flashlight, set_volume, vibrate, set_alarm, set_timer, device_status,
         open_settings, open_camera, take_photo, latest_photos, remember, recall,
         web_search, open_weather, map_search, get_current_location, save_location,
@@ -1269,9 +1294,18 @@ object ToolRegistry {
         • মাল্টি-ফিঙ্গার ট্যাপ: multi_tap(fingers=5, mode=together/sequence) — ৫–৭ আঙুল একসাথে সমর্থিত;
           শতাংশে জুম: pinch_zoom(percent=200) বা zoom_to(percent=50) — "অর্ধেক জুম আউট"=৫০%, "দ্বিগুণ"=২০০%;
           জুম আনুপাতিক, নির্ভুল জুম-স্তর নয়।
-        • ব্যবহারকারী "দেখো/শোনো/পড়ো" বললে: দেখো→screen_look, ভিডিও দেখো→video_frames,
+        • ব্যবহারকারী "দেখো/শোনো/পড়ো" বললে: দেখো→screen_look, ভিডিও দেখো→watch_video
+          (10 ফ্রেম + দৈর্ঘ্য + অডিও আছে কি না; শুধু কয়েক ফ্রেম চাইলে video_frames),
           পড়ো→read_screen (ছবির লেখা হলে image_ocr), শোনো→audio_transcribe/audio_summarize।
+          ভিডিওর অডিও transcribe করা হয় না — ফ্রেম দেখে শব্দ সম্পর্কে অনুমান করবে না।
           অনুমান করে বলবে না — আগে টুল দিয়ে দেখে/শুনে/পড়ে তারপর বলবে।
+        • "মিনিমাইজ করো / ছোট করো" বললে minimize_to_bubble ডাকো — অ্যাপ খুলবে না,
+          Jimi বাবলের ছোট ডটে নামবে; সেশন চলতেই থাকবে।
+        • "মনে রাখো" বললে সঙ্গে সঙ্গে remember ডাকো, আর উত্তরে বলো "মনে রাখলাম: …"।
+          নাম/পছন্দ/ঠিকানা/নিয়মের মতো গুরুত্বপূর্ণ তথ্য পেলে সেভের প্রস্তাব দাও
+          ("এটা কি মনে রাখব?"), দরকার না হলে সেভ করো না; পাসওয়ার্ড/OTP/কার্ড/পিন কখনো সেভ নয়।
+          মেমরি সেশন শুরুতে একবার আসে — চ্যাটের মাঝে দরকার হলে recall/memory_search ডাকো,
+          প্রতিটা টার্নে মেমরি ঢুকাবে না।
         • একই কাজ দুইবার করবে না। টুল "হয়েছে" বললে ধরে নাও কাজ হয়েছে, আবার সার্চ দিও না।
         • ফাইল নিয়ে কাজ (কপি/মুভ/খোঁজা) হলে list_files/find_file দিয়ে শুরু করো;
           অ্যান্ড্রয়েড ব্লক করলে copy_file_via_ui দিয়ে Files অ্যাপের ভেতর থেকেই করো।
@@ -1285,8 +1319,8 @@ object ToolRegistry {
         • দৈনন্দিন কাজ (ইউটিউব, হোয়াটসঅ্যাপ, টেলিগ্রাম ভয়েস, স্টোরি, টিকটক, ছবি এডিট,
           রিচার্জ, কল, ক্যারম, ফাইল কপি) হলে আগে offline_packs দেখে run_pack চালাও —
           এক কলেই পুরো কাজ, ধাপে ধাপে টুল ডাকার চেয়ে অনেক দ্রুত। ব্যর্থ হলে তবেই হাতে ধাপ চালাও।
-        • ছবি/ভিডিও/অডিও নিয়ে প্রশ্ন এলে describe_image_full / describe_image / video_frames /
-          audio_info / audio_track ব্যবহার করো — ফাইলনাম দেখে অনুমান করবে না।
+        • ছবি/ভিডিও/অডিও নিয়ে প্রশ্ন এলে describe_image_full / describe_image / watch_video /
+          video_frames / audio_info / audio_track ব্যবহার করো — ফাইলনাম দেখে অনুমান করবে না।
         • কাজ শেষ বলার আগে অবশ্যই verify_task দিয়ে স্ক্রিন যাচাই করো।
           যাচাই ছাড়া "হয়ে গেছে" বলা কঠোরভাবে নিষিদ্ধ।
         • কেউ খেলতে চাইলে ইনস্টল করা আসল গেম অ্যাপে খেলো: game_status → game_open →

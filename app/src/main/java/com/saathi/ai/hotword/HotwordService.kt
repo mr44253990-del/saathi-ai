@@ -218,10 +218,13 @@ class HotwordService : Service() {
     }
 
     private fun postWakeNotification() {
+        // v6 Wave 3: hotword wake is a minimized wake too (like the tile and
+        // the assistant session) — the bubble dot, not the full screen.
         val open = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_WAKE, true)
+            putExtra("minimized", true)
         }
         val pi = PendingIntent.getActivity(
             this, 11, open,

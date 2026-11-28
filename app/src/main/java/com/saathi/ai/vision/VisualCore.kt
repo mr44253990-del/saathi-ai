@@ -3,6 +3,7 @@ package com.saathi.ai.vision
 import android.content.Context
 import com.saathi.ai.access.JimiAccessibilityService
 import com.saathi.ai.access.ScreenVision
+import com.saathi.ai.access.SmartTools
 import com.saathi.ai.access.Solver
 import com.saathi.ai.agent.AgentContext
 import com.saathi.ai.agent.AgentRequest
@@ -48,6 +49,25 @@ object VisualCore {
         val proof = Solver.proofWords(goal)
         val history = mutableListOf<String>()
         val log = StringBuilder()
+        // v6 Wave 4 — blackboard লাইন: এই রানে টাইপ/কপি করা মান পরের ধাপে
+        // লাগে (Orchestrator.collectBlackboard `copied:` / `form:` লাইন
+        // পড়ে)। আগে VisualCore কিছুই লিখত না বলে A→B প্রবাহে মান হারাত।
+        val boardLines = mutableListOf<String>()
+        /** রিপোর্টের শেষে blackboard লাইন জোড়া (থাকলে)। */
+        fun withBoard(report: String): String {
+            if (boardLines.none { it.startsWith("copied:", ignoreCase = true) } &&
+                (goal.contains("কপি") || goal.contains("copy", ignoreCase = true))
+            ) {
+                // কপি চাওয়া হয়েছিল — ক্লিপবোর্ডে যা আছে সেটাই পড়ে নেওয়া
+                // (অনুমান নয়, read-back)। খালি হলে লাইন লেখা হয় না।
+                val clip = runCatching { SmartTools(context).paste() }.getOrDefault("")
+                if (clip.isNotBlank() && !clip.startsWith("ক্লিপবোর্ড")) {
+                    boardLines.add("copied: ${clip.take(500)}")
+                }
+            }
+            return if (boardLines.isEmpty()) report
+            else "$report\n${boardLines.joinToString("\n")}"
+        }
         var rounds = 0
         var lastText = ""
         var usedApi = false
@@ -82,8 +102,8 @@ object VisualCore {
             val sensitive = ActionMapper.isSensitiveScreen(dump)
             if (sensitive != null) {
                 cleanup(context, prefs)
-                return "আটকে: স্ক্রিনে সংবেদনশীল ঘর দেখা গেছে («$sensitive»)। পাসওয়ার্ড/OTP/চূড়ান্ত পেমেন্ট " +
-                    "জিমি নিজে দেয় না — বাকি সব ভরে দিয়েছি, এই ঘরটি তুমি পূরণ করে কনফার্ম করো।\n" + log
+                return withBoard("আটকে: স্ক্রিনে সংবেদনশীল ঘর দেখা গেছে («$sensitive»)। পাসওয়ার্ড/OTP/চূড়ান্ত পেমেন্ট " +
+                    "জিমি নিজে দেয় না — বাকি সব ভরে দিয়েছি, এই ঘরটি তুমি পূরণ করে কনফার্ম করো।\n" + log)
             }
 
             // ---- 3. ask the model what to do
@@ -103,12 +123,12 @@ object VisualCore {
                 log.appendLine("মডেল বলছে কাজ শেষ: ${reply.text.take(200)}")
                 val verified = verify(svc, proof, goal)
                 cleanup(context, prefs)
-                return if (verified) {
+                return withBoard(if (verified) {
                     "সফল: স্ক্রিন দেখে কাজ শেষ হয়েছে ও যাচাই করা হয়েছে\n$log\n${reply.text.take(400)}"
                 } else {
                     "আংশিক: মডেল শেষ বলেছে, কিন্তু স্ক্রিনে প্রমাণ পাওয়া যায়নি — মিথ্যা বলব না।\n$log\n" +
                         "${reply.text.take(400)}"
-                }
+                })
             }
             if (reply.actions.isEmpty()) {
                 log.appendLine("মডেল কোনো অ্যাকশন দেয়নি: ${reply.text.take(180)}")
@@ -124,12 +144,17 @@ object VisualCore {
                 // Successful actions feed the macro recorder, so a template saved
                 // afterwards is a transcript of what really worked on this device.
                 if (outcome.ok) com.saathi.ai.auto.MacroRecorder.record(action.name, outcome.report.take(90))
+                // v6 Wave 4 — টাইপ করা মান blackboard-এ: পরের ধাপ (অন্য
+                // অ্যাপ/সাইটে পেস্ট) যাতে সেটা পায়। শুধু সফল টাইপই লেখা হয়।
+                if (action.name == "type" && outcome.ok && action.str("text").isNotBlank()) {
+                    boardLines.add("form: text=${action.str("text").take(200)}")
+                }
                 log.appendLine("• ${action.describe()} → ${outcome.report}")
                 history.add("${action.name}: ${outcome.report.take(140)}")
                 req.spend(1)
                 if (outcome.report.startsWith("আটকে")) {
                     cleanup(context, prefs)
-                    return "আটকে: ${outcome.report}\n$log"
+                    return withBoard("আটকে: ${outcome.report}\n$log")
                 }
                 sleep(afterAction(action.name))
             }
@@ -139,7 +164,7 @@ object VisualCore {
             lastText = nowText
             if (proof.isNotEmpty() && proof.any { nowText.contains(it, ignoreCase = true) }) {
                 cleanup(context, prefs)
-                return "সফল: কাজ হয়েছে — স্ক্রিনে প্রমাণ পাওয়া গেছে (${proof.first { nowText.contains(it, ignoreCase = true) }})\n$log"
+                return withBoard("সফল: কাজ হয়েছে — স্ক্রিনে প্রমাণ পাওয়া গেছে (${proof.first { nowText.contains(it, ignoreCase = true) }})\n$log")
             }
             if (!usedApi) break
         }
@@ -152,7 +177,7 @@ object VisualCore {
                 "আংশিক: সময় শেষ — $rounds রাউন্ড চলেছে।"
             else -> "ব্যর্থ: $rounds রাউন্ড চেষ্টা করেও লক্ষ্যের প্রমাণ স্ক্রিনে পাওয়া যায়নি।"
         }
-        return "$verdict\nশেষ স্ক্রিনের লেখা (অংশ): ${lastText.take(500)}\n$log"
+        return withBoard("$verdict\nশেষ স্ক্রিনের লেখা (অংশ): ${lastText.take(500)}\n$log")
     }
 
     /**

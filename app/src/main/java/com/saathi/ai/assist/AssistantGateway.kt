@@ -3,6 +3,7 @@ package com.saathi.ai.assist
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -437,10 +438,10 @@ object AssistantSetup {
 
     /**
      * True when the system holds Jimi as ROLE_ASSISTANT (Android 10+ role).
-     * Manifest note (v5 Wave 3, যাচাই করা): ROLE_ASSISTANT-এর জন্য আলাদা
-     * intent-filter লাগে না — রোলটি সেট হয় Settings UI বা Shizuku দিয়ে, আর
-     * অ্যাপকে বাছাইযোগ্য করে VoiceInteractionService ঘোষণাটি
-     * (BIND_VOICE_INTERACTION permission + android.voice_interaction
+     * Manifest note (v6 Wave 3, আবার যাচাই করা): ROLE_ASSISTANT-এর জন্য আলাদা
+     * intent-filter লাগে না — রোলটি সেট হয় Settings UI, RoleManager ডায়ালগ
+     * বা Shizuku দিয়ে, আর অ্যাপকে বাছাইযোগ্য করে VoiceInteractionService
+     * ঘোষণাটি (BIND_VOICE_INTERACTION permission + android.voice_interaction
      * meta-data + supportsAssist=true) — Manifest-এ সবই ঠিক আছে।
      */
     fun isRoleHeld(context: Context): Boolean {
@@ -453,32 +454,115 @@ object AssistantSetup {
         }
     }
 
+    /**
+     * The system role-request dialog, the real way to become the default
+     * assistant (Android 10+, no special permission needed to ask).
+     * Returns null below Android 10 or when the RoleManager is unavailable.
+     * The dialog itself belongs to Android — the app cannot force the grant;
+     * the user picks Jimi in the dialog (or the system refuses silently on
+     * some OEM ROMs, in which case the settings fallback below is used).
+     */
+    fun roleRequestIntent(context: Context): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
+            val rm = context.getSystemService(RoleManager::class.java) ?: return null
+            rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /** Starts the system role-request dialog. False when it cannot be shown. */
+    fun requestDefaultAssistantViaRole(context: Context): Boolean {
+        val intent = roleRequestIntent(context) ?: return false
+        return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+    }
+
+    /**
+     * Package of the current default assistant, or null when none is set /
+     * cannot be read. Prefers the system's own `assistant` secure setting
+     * ("package/class"), falls back to whoever resolves ACTION_ASSIST.
+     */
+    fun defaultAssistantPackage(context: Context): String? {
+        try {
+            val flat = android.provider.Settings.Secure.getString(
+                context.contentResolver, "assistant"
+            )
+            val pkg = flat?.substringBefore("/")?.takeIf { it.isNotBlank() }
+            if (pkg != null) return pkg
+        } catch (t: Throwable) {
+            // fall through to the ASSIST resolution below
+        }
+        return try {
+            val intent = Intent(Intent.ACTION_ASSIST).addCategory(Intent.CATEGORY_DEFAULT)
+            context.packageManager.resolveActivity(intent, 0)
+                ?.activityInfo?.packageName
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /** Human-readable name of the current default assistant (or "জানা যায়নি"). */
+    fun defaultAssistantLabel(context: Context): String {
+        val pkg = defaultAssistantPackage(context) ?: return "জানা যায়নি"
+        if (pkg == context.packageName) return "Jimi"
+        return try {
+            val info = context.packageManager.getApplicationInfo(pkg, 0)
+            context.packageManager.getApplicationLabel(info).toString()
+        } catch (t: Throwable) {
+            pkg
+        }
+    }
+
+    /** True when Jimi itself is the default assistant (any of the three checks). */
+    fun isDefault(context: Context): Boolean =
+        isRoleHeld(context) || isOurServiceDefault(context) || isOurActivityDefault(context)
+
+    /**
+     * One-line status for the Settings screen ("ডিফল্ট অ্যাসিস্ট্যান্ট বানাও"
+     * button sits next to this): "Saathi ডিফল্ট অ্যাসিস্ট্যান্ট" when set,
+     * otherwise who currently holds the role.
+     */
+    fun statusText(context: Context): String =
+        if (isDefault(context)) "Saathi ডিফল্ট অ্যাসিস্ট্যান্ট"
+        else "ডিফল্ট অ্যাসিস্ট্যান্ট: ${defaultAssistantLabel(context)} — এখনো Jimi নয়"
+
     /** Bangla step-by-step guide for becoming the default assistant. */
     fun defaultAssistantGuide(context: Context): String = buildString {
         val done = isRoleHeld(context) || isOurServiceDefault(context) ||
             isOurActivityDefault(context)
-        appendLine(if (done) "Jimi এখন ডিফল্ট অ্যাসিস্ট্যান্ট হিসেবে সেট আছে।" else "Jimi এখনো ডিফল্ট অ্যাসিস্ট্যান্ট নয়।")
+        appendLine(if (done) "Jimi এখন ডিফল্ট অ্যাসিস্ট্যান্ট হিসেবে সেট আছে।" else "Jimi এখনো ডিফল্ট অ্যাসিস্ট্যান্ট নয়। বর্তমান ডিফল্ট: ${defaultAssistantLabel(context)}।")
         appendLine()
         appendLine("ডিফল্ট অ্যাসিস্ট্যান্ট করার ধাপ (বাংলায়):")
-        appendLine("১. সেটিংস খোলো → অ্যাপ → ডিফল্ট অ্যাপ → ডিজিটাল অ্যাসিস্ট্যান্ট অ্যাপ।")
-        appendLine("২. তালিকা থেকে Jimi বেছে নাও।")
-        appendLine("৩. হোম বাটন চেপে ধরে দেখো — Jimi জেগে উঠবে ও মিনিমাইজড বাবল খুলবে।")
+        appendLine("১. Jimi-তে সেটিংস → «ডিফল্ট অ্যাসিস্ট্যান্ট বানাও» চাপো — সিস্টেমের ডায়ালগ খুলবে, সেখানে Jimi বেছে নাও।")
+        appendLine("২. ডায়ালগ না খুললে: সেটিংস খোলো → অ্যাপ → ডিফল্ট অ্যাপ → ডিজিটাল অ্যাসিস্ট্যান্ট অ্যাপ।")
+        appendLine("৩. তালিকা থেকে Jimi বেছে নাও।")
+        appendLine("৪. হোম বাটন চেপে ধরে দেখো — Jimi জেগে উঠবে ও মিনিমাইজড বাবল খুলবে।")
         appendLine()
-        appendLine("সহজ পথ: Jimi-তে সেটিংস → «ডিফল্ট অ্যাসিস্ট্যান্ট করো» চাপো — সেটিংসের ঠিক পেজটা খুলে যাবে।")
+        appendLine("নোট: ডিফল্ট অ্যাসিস্ট্যান্ট দেওয়ার সিদ্ধান্ত Android সিস্টেমের — Jimi নিজে জোর করে সেট করতে পারে না। " +
+            "সিস্টেম ডায়ালগ বা সেটিংসে তুমি না বাছলে সেট হবে না।")
         if (ShizukuBridge.hasWriteSecureSettings(context)) {
             appendLine("Shizuku সংযুক্ত আছে, তাই Jimi নিজেই এক ট্যাপে ডিফল্ট করে দিতে পারে — কোনো মেনু ঘোরা লাগবে না।")
         } else {
-            appendLine("নোট: Shizuku/রুট থাকলে Jimi নিজেই এক ট্যাপে সেট করে দিতে পারে; না থাকলে ওপরের ধাপগুলো হাতে করতে হবে।")
+            appendLine("Shizuku/রুট থাকলে Jimi নিজেই এক ট্যাপে সেট করে দিতে পারে; না থাকলে ওপরের ধাপগুলো হাতে করতে হবে।")
         }
     }.trim()
 
     /**
-     * Tries the direct path first (Shizuku → WRITE_SECURE_SETTINGS → assistant
-     * setting), otherwise opens the exact settings page. Returns honest Bangla.
+     * Tries, in order: the system RoleManager dialog (the real flow),
+     * the direct Shizuku path, then the exact settings page
+     * (MANAGE_DEFAULT_APPS_SETTINGS → ACTION_VOICE_INPUT_SETTINGS fallback).
+     * Returns honest Bangla. Android itself grants the role — no path here
+     * can force it if the system/user refuses.
      */
     fun requestDefaultAssistant(context: Context): String {
-        if (isRoleHeld(context) || isOurServiceDefault(context)) {
-            return "Jimi আগেই ডিফল্ট অ্যাসিস্ট্যান্ট হিসেবে সেট আছে"
+        if (isDefault(context)) {
+            return "Saathi ডিফল্ট অ্যাসিস্ট্যান্ট হিসেবে সেট আছে"
+        }
+        if (requestDefaultAssistantViaRole(context)) {
+            return "সিস্টেমের ডিফল্ট অ্যাসিস্ট্যান্ট ডায়ালগ খুলে দিয়েছি — সেখানে Jimi বেছে নাও।\n" +
+                "ডায়ালগ না খুললে: সেটিংস → অ্যাপ → ডিফল্ট অ্যাপ → ডিজিটাল অ্যাসিস্ট্যান্ট অ্যাপ → Jimi।"
         }
         val direct = runCatching { ShizukuBridge.setDefaultAssistant(context) }.getOrNull() ?: ""
         if (direct.contains("সেট হয়েছে")) return direct
