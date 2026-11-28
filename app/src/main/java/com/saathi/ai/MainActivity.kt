@@ -43,7 +43,6 @@ import com.saathi.ai.hotword.HotwordService
 import com.saathi.ai.live.Phase
 import com.saathi.ai.live.SessionHub
 import com.saathi.ai.ui.FilesScreen
-import com.saathi.ai.ui.GamesScreen
 import com.saathi.ai.ui.HomeScreen
 import com.saathi.ai.ui.HubScreen
 import com.saathi.ai.ui.MemoryScreen
@@ -72,6 +71,15 @@ class MainActivity : ComponentActivity() {
     /** True only while the user is leaving via minimize-to-bubble (see onPause). */
     private var isMinimizing = false
 
+    /**
+     * v5 Wave 4: a minimized wake (assistant / QS tile) asked for the bubble
+     * dot instead of the full screen. Set from the "minimized" intent extra;
+     * consumed in [onResume] so the dot is not auto-hidden the moment we
+     * appear, and the delayed [minimizeToBubble] below does the actual move
+     * to the background.
+     */
+    private var minimizedWake = false
+
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -93,6 +101,13 @@ class MainActivity : ComponentActivity() {
             wakeUp()
         }
         requestedScreen = intent?.getStringExtra("screen")
+        // v5 Wave 4: minimized wake — the bubble dot, not the full screen.
+        // The move itself happens after the first frame (see below), so the
+        // bubble is up before the window animates away.
+        if (intent?.getBooleanExtra("minimized", false) == true) {
+            minimizedWake = true
+            window.decorView.postDelayed({ minimizeToBubble(minimized = true) }, 150)
+        }
 
         setContent {
             var themeSpec by remember { mutableStateOf(resolveTheme(prefs.themeId, prefs.accentOverride)) }
@@ -182,6 +197,12 @@ class MainActivity : ComponentActivity() {
         if (shouldWake(intent)) {
             wakeUp()
         }
+        // v5 Wave 4: minimized wake while the app is already alive — same
+        // dot-then-background path as the cold start in onCreate.
+        if (intent.getBooleanExtra("minimized", false)) {
+            minimizedWake = true
+            window.decorView.postDelayed({ minimizeToBubble(minimized = true) }, 150)
+        }
     }
 
     /**
@@ -214,8 +235,13 @@ class MainActivity : ComponentActivity() {
         // The minimize path has done its job once we are back in front.
         isMinimizing = false
         refreshSpecial()
-        // The app is in front of the user, so the floating bubble steps aside.
-        if (bubbleOn) com.saathi.ai.bubble.BubbleService.autoHide(this)
+        // v5 Wave 4: a minimized wake is about to show the bubble dot — do
+        // NOT auto-hide it here, or the dot would vanish the moment it appears.
+        // Otherwise the app is in front of the user, so the floating bubble
+        // steps aside.
+        if (minimizedWake) {
+            minimizedWake = false
+        } else if (bubbleOn) com.saathi.ai.bubble.BubbleService.autoHide(this)
         if (prefs.hotwordEnabled && !hotwordOn && hasMic()) {
             HotwordService.start(this)
             hotwordOn = true
@@ -241,7 +267,9 @@ class MainActivity : ComponentActivity() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun minimizeToBubble() {
+    // v5 Wave 4: [minimized] shows the bubble as a small dot (minimized wake)
+    // instead of the full panel.
+    private fun minimizeToBubble(minimized: Boolean = false) {
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(
                 this,
@@ -254,7 +282,7 @@ class MainActivity : ComponentActivity() {
         prefs.bubbleEnabled = true
         // If the bubble cannot be shown, stay in the app and say so — never drop
         // to the background with no bubble (the old silent failure).
-        if (!BubbleService.show(this)) {
+        if (!BubbleService.show(this, minimized = minimized)) {
             Toast.makeText(this, "বাবল দেখানো যায়নি", Toast.LENGTH_LONG).show()
             return
         }
@@ -487,7 +515,6 @@ private fun JimiApp(
                 onOpenThemes = { navigateTo("themes") },
                 onOpenDraw = { navigateTo("draw") },
                 onOpenFiles = { navigateTo("files") },
-                onOpenGames = { navigateTo("games") },
                 onOpenTasks = { navigateTo("tasks") },
                 onOpenControl = { navigateTo("control") },
                 onBack = { goBack() }
@@ -499,16 +526,6 @@ private fun JimiApp(
             "control" -> com.saathi.ai.ui.ControlCenterScreen(onBack = { goBack() })
 
             "files" -> FilesScreen(onBack = { goBack() })
-
-            "games" -> GamesScreen(
-                onBack = { goBack() },
-                onPlayCarrom = {
-                    goHome()
-                    onSendText("ক্যারম খেলব — আসল বোর্ড খুলে নিজে স্ট্রাইক করো, " +
-                        "মুখে মুখে না। প্রথমে open_carrom, তারপর বোর্ড পড়ে strike_carrom।")
-                },
-                onStartGame = { game -> goHome(); onSendText("$game শুরু করো") }
-            )
 
             "memory" -> MemoryScreen(
                 memory = com.saathi.ai.data.MemoryStore(context),

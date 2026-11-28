@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -44,6 +45,7 @@ class JimiAccessibilityService : AccessibilityService() {
         instance = this
         connected.value = true
         connectedAt = System.currentTimeMillis()
+        A11yWatchdog.noteConnected(this)
         Log.i(TAG, "connected")
         // Re-apply the flags at runtime as well as in XML: some OEM ROMs (MIUI,
         // HyperOS, ColorOS) reset the XML config after the first enable and then
@@ -87,9 +89,39 @@ class JimiAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() = Unit
 
+    /**
+     * Watchdog hook (v5 Wave 3). Deliberately NO stopSelf() here: unbind also
+     * happens when the system briefly drops the service (rotation, re-bind,
+     * OEM power management) — killing ourselves would turn a transient drop
+     * into a permanent "service died" state until the user toggles it by hand.
+     * Instead we record the drop, try to repair it in the background, and
+     * return true so Android rebinds us ([onRebind]) instead of starting over.
+     */
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) instance = null
+        connected.value = false
+        Log.w(TAG, "unbound — watchdog will try to repair")
+        A11yWatchdog.noteDisconnected(this)
+        A11yWatchdog.tryRepairAsync(this)
+        return true
+    }
+
+    override fun onRebind(intent: Intent?) {
+        super.onRebind(intent)
+        instance = this
+        connected.value = true
+        connectedAt = System.currentTimeMillis()
+        A11yWatchdog.noteConnected(this)
+        Log.i(TAG, "rebound after unbind")
+    }
+
     override fun onDestroy() {
         if (instance === this) instance = null
         connected.value = false
+        // If the setting still flags us enabled, the system killed us — record
+        // it so PermissionCenter can show the "বন্ধ হয়ে গেছে" card. If the
+        // user turned us off themselves the flag is gone and this is not a loss.
+        A11yWatchdog.noteDisconnected(this)
         super.onDestroy()
     }
 
@@ -515,5 +547,147 @@ class JimiAccessibilityService : AccessibilityService() {
             instance?.dumpScreen(maxChars) ?: "(Accessibility বন্ধ)"
 
         fun awakeFor(): Long = instance?.startedAt?.let { System.currentTimeMillis() - it } ?: 0L
+    }
+}
+
+/**
+ * Accessibility watchdog (v5 Wave 3).
+ *
+ * Android/OEM ROMs kill accessibility services silently (battery saver,
+ * "malfunctioning" watchdog, memory pressure) and the user only finds out when
+ * Jimi stops tapping. This object is the safety net:
+ *
+ *  - [noteConnected]/[noteDisconnected] remember whether the service was ever
+ *    enabled, so "never turned on" and "was on, then died" stay distinct.
+ *  - [lostWhileEnabled] is what PermissionCenter reads to show the
+ *    "Accessibility বন্ধ হয়ে গেছে — আবার চালু করো" card.
+ *  - [tryRepair] re-enables the service when a privileged path exists
+ *    (Shizuku → WRITE_SECURE_SETTINGS → rewrite
+ *    enabled_accessibility_services); without one it returns the Bangla
+ *    one-tap guidance instead of pretending it fixed anything.
+ *  - [checkOnBoot] is what BootReceiver runs after a restart; [tryRepairAsync]
+ *    is what [JimiAccessibilityService.onUnbind] fires on a disconnect.
+ *
+ * There is deliberately no periodic polling job: the checks run on unbind /
+ * destroy / boot / PermissionCenter read, which is every moment the loss can
+ * actually be observed without waking the phone.
+ */
+object A11yWatchdog {
+
+    private const val PREFS = "jimi_a11y_watchdog"
+    private const val KEY_WAS_ENABLED = "was_enabled"
+    private const val KEY_LOST_AT = "lost_at"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Service connected (or rebound) — the loss, if any, is over. */
+    fun noteConnected(context: Context) {
+        prefs(context.applicationContext).edit()
+            .putBoolean(KEY_WAS_ENABLED, true)
+            .putLong(KEY_LOST_AT, 0L)
+            .apply()
+    }
+
+    /**
+     * Service went away. Only counts as "lost" when the system setting still
+     * flags us enabled — if the user switched us off, the flag is gone and
+     * this is a choice, not a failure.
+     */
+    fun noteDisconnected(context: Context) {
+        val app = context.applicationContext
+        val flagged = JimiAccessibilityService.isFlaggedEnabled(app)
+        prefs(app).edit()
+            .putBoolean(KEY_WAS_ENABLED, flagged)
+            .putLong(KEY_LOST_AT, if (flagged) System.currentTimeMillis() else 0L)
+            .apply()
+    }
+
+    /** True when the service was on, then died, and is still not back. */
+    fun lostWhileEnabled(context: Context): Boolean {
+        if (JimiAccessibilityService.isEnabled()) return false
+        val p = prefs(context.applicationContext)
+        return p.getBoolean(KEY_WAS_ENABLED, false) && p.getLong(KEY_LOST_AT, 0L) > 0L
+    }
+
+    /** When the loss happened, or 0 when there was no loss. */
+    fun lostAt(context: Context): Long =
+        prefs(context.applicationContext).getLong(KEY_LOST_AT, 0L)
+
+    /** Bangla one-tap guidance: what to press, in which order. */
+    fun oneTapGuidance(context: Context): String = buildString {
+        appendLine("Accessibility বন্ধ হয়ে গেছে — আবার চালু করো।")
+        appendLine("১. Jimi-তে Permission → «Accessibility বন্ধ হয়ে গেছে» কার্ডে «আবার চালু করো» চাপো।")
+        appendLine("   Shizuku সংযুক্ত থাকলে Jimi নিজেই চালু করে দেবে।")
+        appendLine("২. না হলে: সেটিংস → Accessibility → Downloaded services → Jimi → চালু করো।")
+        appendLine("৩. MIUI/HyperOS হলে: Jimi-কে Autostart দাও + Battery → No restrictions করো,")
+        appendLine("   নইলে সিস্টেম কয়েক মিনিট পরেই আবার বন্ধ করে দেবে।")
+    }.trim()
+
+    /** Opens the exact system settings page (one tap from the user). */
+    fun openSettings(context: Context): Boolean = try {
+        context.startActivity(
+            Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        true
+    } catch (t: Throwable) {
+        try {
+            context.startActivity(
+                Intent(android.provider.Settings.ACTION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        } catch (t2: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Tries to bring the service back. Returns honest Bangla: what happened,
+     * or — when no privileged path exists — the exact manual steps.
+     */
+    fun tryRepair(context: Context): String {
+        val app = context.applicationContext
+        if (JimiAccessibilityService.isEnabled()) {
+            noteConnected(app)
+            return "Accessibility চালু আছে — কিছু করতে হয়নি"
+        }
+        if (!JimiAccessibilityService.isFlaggedEnabled(app)) {
+            return "Accessibility কখনো চালু করা হয়নি — সেটিংস → Accessibility → " +
+                "Downloaded services → Jimi → একবার চালু করো"
+        }
+        // Shizuku path: grants WRITE_SECURE_SETTINGS if needed, then rewrites
+        // enabled_accessibility_services with our component in it.
+        val result = runCatching { ShizukuBridge.enableAccessibility(app) }
+            .getOrElse { "Shizuku পথে চেষ্টা করা যায়নি (${it.message})" }
+        return if (result.startsWith("অ্যাক্সেসিবিলিটি সার্ভিস চালু")) {
+            noteConnected(app)
+            "অ্যাক্সেসিবিলিটি আবার চালু হয়েছে (Shizuku দিয়ে) ও যাচাই করা হয়েছে"
+        } else {
+            "$result\n${oneTapGuidance(app)}"
+        }
+    }
+
+    /** Same repair, off the caller's thread — for onUnbind / boot. */
+    fun tryRepairAsync(context: Context) {
+        val app = context.applicationContext
+        Thread {
+            runCatching { tryRepair(app) }
+                .onSuccess { android.util.Log.i("JimiA11yWatchdog", it.take(160)) }
+                .onFailure { android.util.Log.w("JimiA11yWatchdog", "repair failed", it) }
+        }.apply { isDaemon = true; name = "jimi-a11y-watchdog" }.start()
+    }
+
+    /**
+     * Boot-time check (called by BootReceiver). Only repairs when the service
+     * was flagged enabled but is not connected — a phone that never enabled it
+     * gets no nag on boot.
+     */
+    fun checkOnBoot(context: Context): String {
+        val app = context.applicationContext
+        if (JimiAccessibilityService.isEnabled()) return ""
+        if (!JimiAccessibilityService.isFlaggedEnabled(app)) return ""
+        return tryRepair(app)
     }
 }

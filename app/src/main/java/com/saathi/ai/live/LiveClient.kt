@@ -44,6 +44,18 @@ class LiveClient(private val listener: Listener) {
         fun onResumptionToken(token: String)
         fun onGoAway()
         fun onError(message: String)
+        /**
+         * Setup-এর আগেই সার্ভার প্রত্যাখ্যান করল (ভুল setup/ভুল কী/নেটওয়ার্ক) —
+         * সেশন কখনো তৈরি হয়নি, তাই এটা resume-এর ব্যর্থতা, চলতি সেশনের
+         * সাময়িক ত্রুটি নয়। Default: [onError]-এ যায়।
+         */
+        fun onSetupFailed(message: String) { onError(message) }
+        /**
+         * SetupComplete-এর পর সকেট ভেঙে গেল (নেটওয়ার্ক/সার্ভার ড্রপ) —
+         * resume handle দিয়ে আবার জোড়া লাগানো যেতে পারে।
+         * Default: [onError]-এ যায়।
+         */
+        fun onTransportFailure(message: String) { onError(message) }
         fun onClosed(code: Int, reason: String)
     }
 
@@ -74,6 +86,15 @@ class LiveClient(private val listener: Listener) {
     private var userClosed = false
 
     /**
+     * SetupComplete পৌঁছেছে কি না — setup-আগের ব্যর্থতা (প্রত্যাখ্যাত setup,
+     * ভুল কী, DNS) আর চলতি সেশনের ড্রপ আলাদা করার জন্য। setup-আগের ব্যর্থতায়
+     * resume handle অর্থহীন (সেশনই তৈরি হয়নি); চলতি সেশনের ড্রপে resume-ই
+     * সঠিক পথ।
+     */
+    @Volatile
+    private var setupDone = false
+
+    /**
      * V1 — বাসি অডিও বাতিলের generation counter। প্রতিবার interruption-এ আর
      * প্রতিটা turn শেষে বাড়ে; অডিও chunk-এর সঙ্গে এই generation-ই যায়।
      * [audioSuppressed] চালু থাকলে (interrupted turn এখনো শেষ হয়নি) আসা
@@ -93,6 +114,7 @@ class LiveClient(private val listener: Listener) {
 
     fun connect(cfg: Config) {
         ready = false
+        setupDone = false
         userClosed = false
         generation = 0
         audioSuppressed = false
@@ -113,7 +135,12 @@ class LiveClient(private val listener: Listener) {
                 ready = false
                 if (!userClosed) {
                     val detail = response?.let { " (HTTP ${it.code})" } ?: ""
-                    listener.onError((t.message ?: t.javaClass.simpleName) + detail)
+                    val msg = (t.message ?: t.javaClass.simpleName) + detail
+                    // v5: onFailure-ই শেষ খবর — এরপর onClosed আসে না। তাই
+                    // setup-আগের ব্যর্থতা আর চলতি সেশনের ড্রপ আলাদা করে জানাতে
+                    // হবে, নইলে একদিকে সেটআপ-ত্রুটিতে চুপচাপ আটকে থাকে,
+                    // অন্যদিকে চলতি সেশন ভাঙলেও আর জোড়া লাগে না।
+                    if (setupDone) listener.onTransportFailure(msg) else listener.onSetupFailed(msg)
                 }
             }
 
@@ -203,6 +230,7 @@ class LiveClient(private val listener: Listener) {
 
             if (msg.has("setupComplete")) {
                 ready = true
+                setupDone = true
                 generation = 0
                 audioSuppressed = false
                 listener.onSetupComplete()
@@ -211,7 +239,11 @@ class LiveClient(private val listener: Listener) {
 
             if (msg.has("error")) {
                 val err = msg.optJSONObject("error")
-                listener.onError(err?.optString("message") ?: text.take(300))
+                val message = err?.optString("message") ?: text.take(300)
+                // SetupComplete-এর আগের error = setup প্রত্যাখ্যাত হয়েছে
+                // (ভুল field/মডেল/কী) — একই setup দিয়ে আবার চেষ্টা করলেই
+                // আবার প্রত্যাখ্যাত হবে। তাই আলাদা callback।
+                if (setupDone) listener.onError(message) else listener.onSetupFailed(message)
                 return
             }
 
@@ -323,19 +355,26 @@ class LiveClient(private val listener: Listener) {
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
             // V3 — VAD / turn boundary: মাঝপথে থামা আর অর্ধেক বাক্যে নতুন
-            // উত্তর কমাতে automatic activity detection। Field নাম Gemini Live
-            // API-র realtimeInputConfig.automaticActivityDetection অনুযায়ী;
-            // API অচেনা field নীরবে উপেক্ষা করে, তাই ভুল নামে কম্পাইল ভাঙবে
-            // না — শুধু কাজ করবে না। endOfSpeechSensitivity LOW রাখা হয়েছে
-            // যাতে কথা শেষ ভেবে মাঝবাক্যে turn না কাটে; silence 600ms।
+            // উত্তর কমাতে automatic activity detection।
+            //
+            // v5 সংশোধন (root cause-এর অংশ): v4-এর enum নাম ভুল ছিল —
+            // "START_OF_SPEECH_SENSITIVITY_HIGH" /
+            // "END_OF_SPEECH_SENSITIVITY_LOW" বলে Live API-তে কোনো মান নেই।
+            // সঠিক মান (Gemini Live API, RealtimeInputConfig /
+            // AutomaticActivityDetection): "START_SENSITIVITY_HIGH" এবং
+            // "END_SENSITIVITY_LOW"। ভুল enum মান সার্ভার নীরবে উপেক্ষা করে
+            // না — setup প্রত্যাখ্যাত হতে পারে, আর প্রত্যাখ্যানের পর
+            // সার্ভিস একই ভুল setup দিয়ে বারবার connect করত (অসীম লুপ)।
+            // বাকি field নাম (disabled/prefixPaddingMs/silenceDurationMs)
+            // spec অনুযায়ী ঠিক আছে, তাই সেগুলো অপরিবর্তিত।
             .put(
                 "realtimeInputConfig",
                 JSONObject().put(
                     "automaticActivityDetection",
                     JSONObject()
                         .put("disabled", false)
-                        .put("startOfSpeechSensitivity", "START_OF_SPEECH_SENSITIVITY_HIGH")
-                        .put("endOfSpeechSensitivity", "END_OF_SPEECH_SENSITIVITY_LOW")
+                        .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                        .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
                         .put("prefixPaddingMs", 100)
                         .put("silenceDurationMs", 600)
                 )

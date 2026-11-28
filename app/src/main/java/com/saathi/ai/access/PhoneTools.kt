@@ -509,38 +509,37 @@ class PhoneTools(private val context: Context) {
         else "ক্যারম বোর্ড খোলা গেল না"
     }
 
-    /** Plays one real strike on whatever board is on screen. */
+    /**
+     * Plays one real strike on whatever board is on screen, in the installed
+     * carrom app. v5 Wave 4: the in-app board engine is gone, so no pocket
+     * angle is computed anymore — this is a straight flick from the striker
+     * baseline toward the centre coins, via [GestureEngine.carromStrike].
+     * For an aimed shot the model should look first (screen_look) and drag
+     * on the exact spot instead of calling this.
+     */
     fun strikeCarrom(): String {
         val svc = JimiAccessibilityService.instance ?: return "Accessibility বন্ধ"
         val dm = context.resources.displayMetrics
         val g = svc.gestures
 
-        // Is there a labelled striker? Many carrom apps expose it; then aim precisely.
+        // Striker position: a labelled node when the app exposes one, else the
+        // standard bottom baseline of a carrom board.
         val strikerBounds = svc.boundsOf("striker") ?: svc.boundsOf("স্ট্রাইকার")
-        val plan = if (strikerBounds != null) {
-            com.saathi.ai.create.GameEngine.planCarromFromGrid(
-                strikerBounds.centerX().toFloat(), strikerBounds.centerY().toFloat(),
-                dm.heightPixels * 0.18f, dm.heightPixels * 0.78f,
-                dm.widthPixels * 0.10f, dm.widthPixels * 0.90f
-            )
+        val (sx, sy) = if (strikerBounds != null) {
+            strikerBounds.centerX().toFloat() to strikerBounds.centerY().toFloat()
         } else {
-            // No labels: use the standard carrom layout — striker on the bottom
-            // baseline, coins around the centre.
-            com.saathi.ai.create.GameEngine.planCarromFromGrid(
-                dm.widthPixels * 0.5f, dm.heightPixels * 0.80f,
-                dm.heightPixels * 0.20f, dm.heightPixels * 0.75f,
-                dm.widthPixels * 0.08f, dm.widthPixels * 0.92f
-            )
+            dm.widthPixels * 0.5f to dm.heightPixels * 0.80f
         }
 
-        val struck = g.carromStrike(plan.strikerX, plan.strikerY, plan.aimDegrees, plan.power)
+        // Straight up the board toward the centre coins, medium power.
+        val struck = g.carromStrike(sx, sy, 0f, 0.6f)
         if (!struck) return "স্ট্রাইক করা গেল না"
 
         // watch the board for a moment so we can report what actually moved
         var ticks = 0
         g.watchMotion(1200) { ticks++ }
-        return "স্ট্রাইক করেছি — লক্ষ্য ${plan.reason}, কোণ ${plan.aimDegrees.toInt()}°, শক্তি " +
-            "${(plan.power * 100).toInt()}%। বোর্ডে গতি দেখা গেছে ($ticks ধাপ)।"
+        return "স্ট্রাইক করেছি — মাঝের কয়েনের দিকে সোজা ফ্লিক (নিশানা হিসাব করা হয়নি)। " +
+            "বোর্ডে গতি দেখা গেছে ($ticks ধাপ)।"
     }
 
     /** Verifies whether the last action really finished the job on screen. */

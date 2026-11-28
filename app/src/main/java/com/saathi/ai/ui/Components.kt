@@ -188,7 +188,7 @@ fun RoundAction(
             )
         }
         Spacer(Modifier.size(6.dp))
-        Text(label, color = if (active) jimi.secondary else jimi.textMuted, fontSize = 10.sp)
+        Text(label, color = if (active) jimi.secondary else jimi.textMuted, fontSize = 14.sp)
     }
 }
 
@@ -213,7 +213,7 @@ fun StatusChip(text: String, dotColor: Color, modifier: Modifier = Modifier) {
         Text(
             text,
             color = jimi.textPrimary.copy(alpha = 0.92f),
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium
         )
     }
@@ -335,28 +335,31 @@ fun SectionTitle(
 }
 
 /**
- * "উপরের বারে বর্তমান কাজ" — one strip, one source of truth ([SessionHub.state]),
- * shown inside the app exactly like the bubble shows it outside. Task first, then
- * tool, then whatever Jimi is saying or hearing.
+ * "এখন এই কাজ হচ্ছে: …" — the ONE live-action pattern, in the app and in the
+ * bubble alike. Single source of truth: [SessionState.currentAction].
+ * Nothing running → no banner at all (it hides instead of showing "তৈরি").
+ * A raw tool name is never shown: THINKING maps it through [toolLabel].
  */
 @Composable
 fun NowBar(state: com.saathi.ai.live.SessionState, modifier: Modifier = Modifier) {
+    val action = state.currentAction
+    if (action.isBlank()) return
+    val detail = when {
+        state.taskText.isNotBlank() -> action
+        state.phase == com.saathi.ai.live.Phase.THINKING && state.lastTool.isNotBlank() ->
+            toolLabel(state.lastTool)
+        else -> action
+    }
     val phase = state.phase
-    val (label, detail, tone) = when {
-        state.taskText.isNotBlank() -> Triple("চলমান কাজ", state.taskText, jimi.accent)
-        phase == com.saathi.ai.live.Phase.THINKING ->
-            Triple("ভাবছে", state.lastTool.ifBlank { state.modelText.take(60) }, jimi.secondary)
-        phase == com.saathi.ai.live.Phase.SPEAKING ->
-            Triple("বলছে", state.modelText.take(70), jimi.secondary)
-        phase == com.saathi.ai.live.Phase.LISTENING ->
-            Triple("শুনছে", state.userText.ifBlank { "বলো — শুনছি" }.take(70), Color(0xFF34D399))
+    val tone = when {
+        state.taskText.isNotBlank() -> jimi.accent
+        phase == com.saathi.ai.live.Phase.THINKING -> jimi.secondary
+        phase == com.saathi.ai.live.Phase.SPEAKING -> jimi.secondary
+        phase == com.saathi.ai.live.Phase.LISTENING -> Color(0xFF34D399)
         phase == com.saathi.ai.live.Phase.CONNECTING || phase == com.saathi.ai.live.Phase.RECONNECTING ->
-            Triple("যুক্ত হচ্ছে", "সেশন খোলা হচ্ছে…", Color(0xFFFBBF24))
-        phase == com.saathi.ai.live.Phase.ERROR ->
-            Triple("সমস্যা", state.error?.take(70) ?: "আবার চেষ্টা করছি", Color(0xFFFF8A9C))
-        phase == com.saathi.ai.live.Phase.ENDED ->
-            Triple("বন্ধ", "সেশন শেষ — বললে আবার চালু হবে", jimi.textMuted)
-        else -> Triple("তৈরি", state.lastTool.ifBlank { "অপেক্ষমাণ" }.take(70), jimi.textMuted)
+            Color(0xFFFBBF24)
+        phase == com.saathi.ai.live.Phase.ERROR -> Color(0xFFFF8A9C)
+        else -> jimi.textMuted
     }
     val progress = state.taskProgress.coerceIn(0, 100)
 
@@ -377,7 +380,7 @@ fun NowBar(state: com.saathi.ai.live.SessionState, modifier: Modifier = Modifier
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, color = tone, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("এখন এই কাজ হচ্ছে:", color = tone, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 if (progress in 1..100) {
                     Spacer(Modifier.width(8.dp))
                     Box(
@@ -396,15 +399,15 @@ fun NowBar(state: com.saathi.ai.live.SessionState, modifier: Modifier = Modifier
                         )
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text("$progress%", color = tone, fontSize = 9.5.sp)
+                    Text("$progress%", color = tone, fontSize = 12.sp)
                 }
             }
             Text(
                 detail.ifBlank { "—" },
                 color = jimi.textPrimary.copy(alpha = 0.9f),
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 maxLines = 2,
-                lineHeight = 16.sp
+                lineHeight = 20.sp
             )
         }
         Spacer(Modifier.width(8.dp))

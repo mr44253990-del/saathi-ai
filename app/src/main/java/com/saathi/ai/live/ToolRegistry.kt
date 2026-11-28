@@ -239,6 +239,34 @@ object ToolRegistry {
             "Two-finger pinch to zoom in or out (photos, maps, camera).",
             mapOf("zoom_in" to ("BOOLEAN" to "true = zoom in"))
         )
+        // ---- v5 Wave 3: multi-finger tap + percentage pinch zoom
+        list += fn(
+            "multi_tap",
+            "Tap with 2-10 fingers at once (mode=together, the default) or one after another (mode=sequence). 5-7 fingers together is supported — use for multi-finger shortcuts, games and chord taps.",
+            mapOf(
+                "fingers" to ("NUMBER" to "2-10, e.g. 5"),
+                "mode" to ("STRING" to "together = একসাথে (default) | sequence = একটার পর একটা"),
+                "hold_ms" to ("NUMBER" to "Press duration in ms, default 70")
+            ),
+            listOf("fingers")
+        )
+        list += fn(
+            "pinch_zoom",
+            "Pinch-zoom by a percentage: 50 = half zoom out (অর্ধেক জুম আউট), 200 = double zoom in (দ্বিগুণ), 100 = no change. Give percent as a number, or amount in Bangla/English words ('অর্ধেক জুম আউট', 'দ্বিগুণ'). The fingers move proportionally — Android exposes no absolute zoom level, so the result is approximate, not an exact zoom setting.",
+            mapOf(
+                "percent" to ("NUMBER" to "10-400, e.g. 50 or 200"),
+                "amount" to ("STRING" to "Words like 'অর্ধেক জুম আউট' / 'দ্বিগুণ' when no number is given"),
+                "zoom_in" to ("BOOLEAN" to "Direction when no percent/amount is given (default true)")
+            )
+        )
+        list += fn(
+            "zoom_to",
+            "Go to approximately this zoom level (percent of the current view, e.g. 50 = half, 200 = double). Same proportional pinch as pinch_zoom — approximate, not an exact zoom setting.",
+            mapOf(
+                "percent" to ("NUMBER" to "10-400"),
+                "amount" to ("STRING" to "Words like 'অর্ধেক' / 'দ্বিগুণ'")
+            )
+        )
         list += fn(
             "gesture_swipe",
             "One-finger swipe in a direction.",
@@ -480,6 +508,19 @@ object ToolRegistry {
             mapOf("path" to ("STRING" to "Audio path")),
             listOf("path")
         )
+        // v5 Wave 4: Wave 1-এর নতুন মেথড টুল হিসেবে।
+        list += fn(
+            "describe_image_full",
+            "Full description of one image in a single report: text on it (OCR) + objects in it + offline facts (size, lighting, colours). Use this when the user asks what is in a picture; use describe_image only for a quick look.",
+            mapOf("path" to ("STRING" to "Image path or URI")),
+            listOf("path")
+        )
+        list += fn(
+            "audio_track",
+            "Check whether a video has an audio track, and how to actually hear it (frames cannot convey sound). Use when the user asks what a video sounds like.",
+            mapOf("path" to ("STRING" to "Video path")),
+            listOf("path")
+        )
 
         // ---- files
         list += fn(
@@ -562,36 +603,12 @@ object ToolRegistry {
         )
         list += fn(
             "strike_carrom",
-            "Play ONE real strike on the on-screen carrom board: Jimi reads the board, computes the angle to a pocket, and flicks the striker. Call it repeatedly to play a full game."
+            "Play ONE real strike on the on-screen carrom board in the installed carrom app: a straight flick from the striker baseline toward the centre coins. It does NOT compute a pocket angle — for an aimed shot, look at the board with screen_look first and use gesture_tap/gesture_drag on the exact spot. Call it repeatedly to play a full game."
         )
 
-        // ---- games
-        list += fn(
-            "game_start",
-            "Start a board game you play with the user: ludo (লুডু), chess (দাবা) or carrom (ক্যারম).",
-            mapOf("game" to ("STRING" to "ludo | chess | carrom")),
-            listOf("game")
-        )
-        list += fn(
-            "game_move",
-            "Make one move. Ludo: pass roll/token. Chess: pass a move like e2e4. Carrom: pass dx/aim/power.",
-            mapOf(
-                "game" to ("STRING" to "ludo | chess | carrom"),
-                "roll" to ("NUMBER" to "Ludo dice 1-6, optional"),
-                "token" to ("NUMBER" to "Ludo token 0-3"),
-                "move" to ("STRING" to "Chess move, e.g. e2e4"),
-                "dx" to ("NUMBER" to "Carrom striker shift %"),
-                "aim" to ("NUMBER" to "Carrom aim degrees"),
-                "power" to ("NUMBER" to "Carrom power %")
-            ),
-            listOf("game")
-        )
-        list += fn(
-            "game_board",
-            "Show the current board / state of the game being played.",
-            mapOf("game" to ("STRING" to "ludo | chess | carrom")),
-            listOf("game")
-        )
+        // v5 Wave 4: ইন-অ্যাপ বোর্ড গেম তুলে দেওয়া হয়েছে — গেম এখন শুধু
+        // ফোনে ইনস্টল করা আসল অ্যাপে খেলা হয় (game_open/game_play/
+        // game_status, নিচে)।
 
         // ---- memory
         list += fn(
@@ -1249,23 +1266,31 @@ object ToolRegistry {
           সে নিজে ধাপে ধাপে শেষ করবে। ছোট/স্পষ্ট কাজে সরাসরি gesture_* ব্যবহার করো।
         • স্লাইডার/ক্রপ/জুম সরাতে gesture_drag বা gesture_drag_element, ছবি ঘোরাতে gesture_rotate,
           ম্যাপে gesture_two_finger_scroll — এক আঙুলে হবে না এমন জায়গায় দুই-তিন আঙুল ব্যবহার করো।
+        • মাল্টি-ফিঙ্গার ট্যাপ: multi_tap(fingers=5, mode=together/sequence) — ৫–৭ আঙুল একসাথে সমর্থিত;
+          শতাংশে জুম: pinch_zoom(percent=200) বা zoom_to(percent=50) — "অর্ধেক জুম আউট"=৫০%, "দ্বিগুণ"=২০০%;
+          জুম আনুপাতিক, নির্ভুল জুম-স্তর নয়।
+        • ব্যবহারকারী "দেখো/শোনো/পড়ো" বললে: দেখো→screen_look, ভিডিও দেখো→video_frames,
+          পড়ো→read_screen (ছবির লেখা হলে image_ocr), শোনো→audio_transcribe/audio_summarize।
+          অনুমান করে বলবে না — আগে টুল দিয়ে দেখে/শুনে/পড়ে তারপর বলবে।
         • একই কাজ দুইবার করবে না। টুল "হয়েছে" বললে ধরে নাও কাজ হয়েছে, আবার সার্চ দিও না।
         • ফাইল নিয়ে কাজ (কপি/মুভ/খোঁজা) হলে list_files/find_file দিয়ে শুরু করো;
           অ্যান্ড্রয়েড ব্লক করলে copy_file_via_ui দিয়ে Files অ্যাপের ভেতর থেকেই করো।
         • নতুন অ্যাপ হলে launch_app দিয়ে খোলো (নাম বাংলায় বললেও চিনবে), ওটা কী কাজের সেটাও বলবে।
-        • ক্যারম **সত্যিকারের বোর্ডে** খেলবে: open_carrom → strike_carrom (বারবার),
+        • ক্যারম **সত্যিকারের বোর্ডে** খেলবে: open_carrom → strike_carrom (বারবার — সোজা ফ্লিক),
           প্রতিটা স্ট্রাইকের পর read_screen দিয়ে বোর্ড দেখে পরের শট ঠিক করো।
+          নিশানা করা শট চাইলে screen_look দেখে gesture_drag দাও।
           মনে মনে বা মুখে মুখে খেলবে না — আসল স্ট্রাইক করবে, তারপর স্কোর বলবে।
         • কোড/লেখা/তালিকা চাইলে পুরোটা লেখো, তারপর save_text দিয়ে ফাইলে সেভ করো
           (দরকার হলে share=true) — শুধু মুখে বললে চলবে না।
         • দৈনন্দিন কাজ (ইউটিউব, হোয়াটসঅ্যাপ, টেলিগ্রাম ভয়েস, স্টোরি, টিকটক, ছবি এডিট,
           রিচার্জ, কল, ক্যারম, ফাইল কপি) হলে আগে offline_packs দেখে run_pack চালাও —
           এক কলেই পুরো কাজ, ধাপে ধাপে টুল ডাকার চেয়ে অনেক দ্রুত। ব্যর্থ হলে তবেই হাতে ধাপ চালাও।
-        • ছবি/ভিডিও/অডিও নিয়ে প্রশ্ন এলে describe_image / video_frames / audio_info ব্যবহার করো —
-          ফাইলনাম দেখে অনুমান করবে না।
+        • ছবি/ভিডিও/অডিও নিয়ে প্রশ্ন এলে describe_image_full / describe_image / video_frames /
+          audio_info / audio_track ব্যবহার করো — ফাইলনাম দেখে অনুমান করবে না।
         • কাজ শেষ বলার আগে অবশ্যই verify_task দিয়ে স্ক্রিন যাচাই করো।
           যাচাই ছাড়া "হয়ে গেছে" বলা কঠোরভাবে নিষিদ্ধ।
-        • কেউ খেলতে চাইলে game_start → game_move ধারাবাহিকভাবে চালাও, প্রতিবার game_board দিয়ে
-          অবস্থা দেখো। নিয়ম কখনো ভাঙবে না, এবং চাল দেওয়ার আগে ছোট করে বলো কী দিচ্ছ।
+        • কেউ খেলতে চাইলে ইনস্টল করা আসল গেম অ্যাপে খেলো: game_status → game_open →
+          game_play, প্রতিবার screen_look দিয়ে বোর্ড দেখো। মুখে মুখে খেলা নিষিদ্ধ,
+          নিয়ম কখনো ভাঙবে না, এবং চাল দেওয়ার আগে ছোট করে বলো কী দিচ্ছ।
     """
 }

@@ -79,8 +79,54 @@ class AppKnowledge(private val context: Context) {
         "প্লে স্টোর" to "play store", "প্লেস্টোর" to "play store",
         "ইমেইল" to "gmail", "জিমেইল" to "gmail", "নোট" to "keep",
         "ফাইল" to "files", "ফাইল ম্যানেজার" to "files", "ঘড়ি" to "clock",
-        "অ্যালার্ম" to "clock", "ব্রাউজার" to "chrome", "ক্রোম" to "chrome"
+        "অ্যালার্ম" to "clock", "ব্রাউজার" to "chrome", "ক্রোম" to "chrome",
+        // v5 Wave 3 — সার্কিট/3D অ্যাপ (খোঁজার হিন্ট; প্যাকেজ আইডি বানানো হয়নি)
+        "টিঙ্কারক্যাড" to "tinkercad", "tinkercad" to "tinkercad",
+        "সার্কিট" to "circuit", "ফ্রিৎজিং" to "fritzing", "fritzing" to "fritzing",
+        "কিক্যাড" to "kicad", "kicad" to "kicad",
+        "ব্লেন্ডার" to "blender", "blender" to "blender",
+        "স্কেচফ্যাব" to "sketchfab", "sketchfab" to "sketchfab"
     )
+
+    companion object {
+        /**
+         * সার্কিট-ডিজাইন / 3D প্লেবুক (v5 Wave 3)।
+         *
+         * সৎ সীমা — এটা UI চালানোর ধাপের প্লেবুক, বিশেষ ডোমেন-জ্ঞান নয়:
+         * Jimi-র সার্কিট থিওরি বা কম্পোনেন্টের মান (কোন রেজিস্টর/ক্যাপাসিটর,
+         * পিনআউট, ভোল্টেজ হিসাব) জানা নেই। মান/হিসাব লাগলে ধাপ ৭-এর
+         * research_run দিয়ে ওয়েব থেকে যাচাই করো — অনুমান করে মান বসিও না,
+         * আর "সার্কিট ঠিক আছে" বলার আগে প্রতিটা ধাপ verify করো।
+         */
+        val CIRCUIT_3D_PLAYBOOK: String = """
+            সার্কিট / 3D ডিজাইন প্লেবুক (Visual লুপ — প্রতিটা ধাপে যাচাই):
+            ১. অ্যাপ খোলা: launch_app("tinkercad"/"fritzing"/"blender") — না থাকলে
+               app_resolve দিয়ে খুঁজে, না মিললে app_install দিয়ে Play Store খোলো।
+               খোলার পর read_screen দিয়ে হোম/প্রজেক্ট স্ক্রিন নিশ্চিত করো।
+            ২. নতুন কম্পোনেন্ট/টেকনোলজি খোঁজা: research_run(query="কম্পোনেন্টের নাম +
+               datasheet pinout tutorial") — ডেটাশিট/পিনআউট/টিউটোরিয়ালের লিংকসহ
+               রিপোর্ট আসবে; সেটা পড়ে তবে মান ঠিক করো। (researchComponent ধাপ)
+            ৩. কম্পোনেন্ট প্যালেট থেকে আনা: read_screen → প্যালেট/লাইব্রেরি খুঁজে
+               screen_tap → কম্পোনেন্টের নামে gesture_drag_element দিয়ে ক্যানভাসে টানো।
+            ৪. জায়গায় বসানো: gesture_drag / gesture_drag_element(dx,dy) দিয়ে ঠিক
+               জায়গায় বসাও; তারপর screen_look দিয়ে দেখো ঠিক জায়গায় বসেছে কি না।
+            ৫. ওয়্যার/সংযোগ: এক পিন থেকে আরেক পিনে gesture_drag (হোল্ড-ড্র্যাগ);
+               প্রতিটা সংযোগের পর screen_look_again + verify_task(keywords=[পিনের নাম]) —
+               সংযোগ না বসলে "হয়েছে" বলবে না।
+            ৬. ঘোরানো/টেক্সচার দেওয়া: ঘোরাতে gesture_rotate(degrees=90), সাইজ/টেক্সচার
+               স্লাইডারে human_slider(text,percent) বা gesture_drag_element;
+               জুম লাগলে pinch_zoom(percent=200) / zoom_to(percent=50)।
+            ৭. 3D বিল্ডিং/অবজেক্ট আনা-ঘোরানো: লাইব্রেরি থেকে অবজেক্ট এনে
+               gesture_drag দিয়ে বসাও, gesture_rotate দিয়ে ঘোরাও, pinch_zoom দিয়ে
+               সাইজ দেখো; প্রতিটা পরিবর্তনের পর screen_look_again দিয়ে যাচাই করো।
+            ৮. সেভ ও প্রমাণ: "Save"/"সেভ" ট্যাপ → verify_task দিয়ে সেভ হয়েছে কি না
+               দেখো → কাজ হলে remember_playbook দিয়ে ধাপগুলো সেভ করো।
+            সীমা: এটা UI চালানোর প্লেবুক — সার্কিটের মান/হিসাব/থিওরির বিশেষ জ্ঞান
+            Jimi-র নেই; ওয়েব রিসার্চ ছাড়া মান বসানো বা "সার্কিট কাজ করবে" বলা নিষিদ্ধ।
+        """.trimIndent()
+
+        fun circuitPlaybook(): String = CIRCUIT_3D_PLAYBOOK
+    }
 
     // ---------------------------------------------------------------- queries
 

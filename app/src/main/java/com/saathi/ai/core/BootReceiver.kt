@@ -34,6 +34,15 @@ class BootReceiver : BroadcastReceiver() {
                 .onFailure { report.add("এরর লগ ফেরানো যায়নি: ${it.message}") }
             runCatching { report.add(TaskEngine.recover(app)) }
                 .onFailure { report.add("টাস্ক রিকভারি ব্যর্থ: ${it.message}") }
+            // v5 Wave 3 — Accessibility watchdog: রিস্টার্টে সার্ভিসটি চালু
+            // থাকার কথা থাকলে (সেটিংসে ফ্ল্যাগ আছে) কিন্তু সংযুক্ত না থাকলে
+            // Shizuku থাকলে নিজেই আবার চালু করার চেষ্টা করবে; না থাকলে
+            // রিপোর্টে বাংলায় নির্দেশনা থাকবে, PermissionCenter-এর
+            // "বন্ধ হয়ে গেছে" কার্ডও একই স্টেট দেখাবে।
+            runCatching {
+                val repair = com.saathi.ai.access.A11yWatchdog.checkOnBoot(app)
+                if (repair.isNotBlank()) report.add("অ্যাক্সেসিবিলিটি ওয়াচডগ: $repair")
+            }.onFailure { report.add("অ্যাক্সেসিবিলিটি ওয়াচডগ ব্যর্থ: ${it.message}") }
             runCatching { com.saathi.ai.web.WebBrowser.registerKillSwitch() }
             ErrorCenter.info(
                 "task",

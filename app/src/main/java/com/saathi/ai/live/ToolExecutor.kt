@@ -206,85 +206,9 @@ class ToolExecutor(private val context: Context) {
                 "open_files_app" -> files.openInFilesApp(a.str("folder"))
                 "copy_file_via_ui" -> files.copyViaUi(a.str("file"), a.str("folder"))
 
-                // ---- games
-                "game_start" -> {
-                    when (a.str("game").lowercase()) {
-                        "ludo", "লুডু" -> {
-                            com.saathi.ai.create.GameEngine.ludo = com.saathi.ai.create.GameEngine.LudoState.new()
-                            "লুডু শুরু! তুমি সবুজ, আমি লাল। চাইলে «ছক্কা» বলো।"
-                        }
-                        "chess", "দাবা" -> {
-                            com.saathi.ai.create.GameEngine.chess = com.saathi.ai.create.GameEngine.ChessState()
-                            com.saathi.ai.create.GameEngine.chessBoard(com.saathi.ai.create.GameEngine.chess!!)
-                        }
-                        "carrom", "ক্যারম" -> {
-                            com.saathi.ai.create.GameEngine.carrom = com.saathi.ai.create.GameEngine.CarromState()
-                            "ক্যারম বোর্ড তৈরি। স্ট্রাইকার ঠিক করে মারো।"
-                        }
-                        else -> "লুডু, দাবা বা ক্যারম — কোনটা?"
-                    }
-                }
-                "game_move" -> {
-                    val engine = com.saathi.ai.create.GameEngine
-                    when (a.str("game").lowercase()) {
-                        "ludo", "লুডু" -> {
-                            val st = engine.ludo
-                            if (st == null) {
-                                "আগে game_start দিয়ে লুডু শুরু করো"
-                            } else {
-                            val roll = a.int("roll", 0).takeIf { it in 1..6 } ?: engine.rollDice()
-                            val legal = engine.ludoLegalMoves(st, roll)
-                            if (legal.isEmpty()) {
-                                engine.nextTurn(st)
-                                "ছক্কা $roll — কোনো চাল সম্ভব না, পালা বদলাল।\n" + engine.ludoBoard(st)
-                            } else {
-                                val token = a.int("token", legal.first()).coerceIn(0, 3)
-                                val move = if (token !in legal) {
-                                    "টোকেন ${token + 1} এখন চালানো যাবে না"
-                                } else {
-                                    engine.ludoMove(st, token, roll)
-                                }
-                                engine.nextTurn(st)
-                                "$move (ছক্কা $roll)\n" + engine.ludoBoard(st)
-                            }
-                            }
-                        }
-                        "chess", "দাবা" -> {
-                            val st = engine.chess
-                            if (st == null) {
-                                "আগে game_start দিয়ে দাবা শুরু করো"
-                            } else {
-                                val move = a.str("move")
-                                if (move.length != 4) engine.chessBoard(st)
-                                else engine.chessApply(st, move) + "\n" + engine.chessBoard(st)
-                            }
-                        }
-                        "carrom", "ক্যারম" -> {
-                            val st = engine.carrom
-                            if (st == null) {
-                                "আগে game_start দিয়ে ক্যারম শুরু করো"
-                            } else {
-                                engine.adjust(
-                                    st,
-                                    a.num("dx").toFloat() / 100f,
-                                    a.num("aim").toFloat(),
-                                    a.num("power").toFloat() / 100f
-                                )
-                                engine.carromHint(st)
-                            }
-                        }
-                        else -> "কোন গেম?"
-                    }
-                }
-                "game_board" -> {
-                    val engine = com.saathi.ai.create.GameEngine
-                    when (a.str("game").lowercase()) {
-                        "ludo", "লুডু" -> engine.ludo?.let { engine.ludoBoard(it) } ?: "লুডু চলছে না"
-                        "chess", "দাবা" -> engine.chess?.let { engine.chessBoard(it) } ?: "দাবা চলছে না"
-                        "carrom", "ক্যারম" -> engine.carrom?.let { engine.carromHint(it) } ?: "ক্যারম চলছে না"
-                        else -> engine.describe(a.str("game"))
-                    }
-                }
+                // v5 Wave 4: ইন-অ্যাপ বোর্ড গেম তুলে দেওয়া হয়েছে — গেম এখন
+                // শুধু ফোনে ইনস্টল করা আসল অ্যাপে খেলা হয় (নিচের installed-
+                // game টুলগুলো → GameApps)।
 
                 "save_text" -> files.writeText(
                     a.str("fileName"),
@@ -313,6 +237,9 @@ class ToolExecutor(private val context: Context) {
                     }
                 }
                 "video_info" -> media.videoInfo(a.str("path"))
+                // v5 Wave 4: Wave 1-এর নতুন মেথড টুল হিসেবে।
+                "audio_track" -> videoLab.audioTrack(a.str("path"))
+                "describe_image_full" -> visionLab.describeFull(a.str("path"))
                 "video_frames" -> {
                     val frames = media.videoFrames(a.str("path"), a.int("frames", 3))
                     frames.forEach { SessionHub.sendCameraFrame(it) }
@@ -350,6 +277,16 @@ class ToolExecutor(private val context: Context) {
                 "gesture_pinch" -> gesture {
                     it.pinch(a.bool("zoom_in", true), null, null)
                 }
+                // ---- v5 Wave 3: multi-finger tap + percentage pinch zoom
+                "multi_tap" -> {
+                    val n = a.int("fingers", 2)
+                    if (n !in 2..10) "আঙুল ২ থেকে ১০-এর মধ্যে বলো — $n সমর্থিত নয় (৫–৭ একসাথে চলে)"
+                    else gesture {
+                        it.multiTap(n, a.str("mode").ifBlank { "together" }, a.int("hold_ms", 70).toLong())
+                    }
+                }
+                "pinch_zoom" -> gesture { it.pinchZoom(resolveZoomPercent(a)) }
+                "zoom_to" -> gesture { it.zoomTo(resolveZoomPercent(a)) }
                 "gesture_swipe" -> gesture {
                     when (a.str("direction")) {
                         "up" -> it.swipeVertical(down = false)
@@ -801,6 +738,24 @@ class ToolExecutor(private val context: Context) {
     }
 
     private fun JSONObject.str(key: String): String = optString(key, "")
+
+    /**
+     * v5 Wave 3 — pinch_zoom / zoom_to-র শতাংশ বোঝা। অগ্রাধিকার:
+     * 1) percent সংখ্যা, 2) amount-এর বাংলা/ইংরেজি ("অর্ধেক জুম আউট" = 50,
+     * "দ্বিগুণ" = 200 — [GestureEngine.parseZoomPercent]), 3) amount-এ শুধু
+     * দিক থাকলে (জুম আউট → 50, জুম ইন → 200), 4) zoom_in ফ্ল্যাগ (200/50)।
+     */
+    private fun resolveZoomPercent(a: JSONObject): Int {
+        a.numDouble("percent")?.let { return it.toInt().coerceIn(10, 400) }
+        val amount = a.str("amount")
+        if (amount.isNotBlank()) {
+            com.saathi.ai.access.GestureEngine.parseZoomPercent(amount)?.let { return it }
+            val lower = amount.lowercase()
+            if (lower.contains("আউট") || lower.contains("out")) return 50
+            if (lower.contains("ইন") || lower.contains("in")) return 200
+        }
+        return if (a.bool("zoom_in", true)) 200 else 50
+    }
     private fun JSONObject.num(key: String): Int = optDouble(key, 0.0).toInt()
     /** Double প্যারামিটার: JSON সংখ্যা বা সংখ্যা-লেখা string — দুটোই নেয়। */
     private fun JSONObject.numDouble(key: String): Double? {

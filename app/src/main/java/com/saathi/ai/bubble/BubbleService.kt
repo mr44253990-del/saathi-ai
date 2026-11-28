@@ -29,11 +29,19 @@ class BubbleService : Service() {
         super.onCreate()
         createChannel()
         startForegroundSafely()
-        bubble = JimiBubble(this).also { it.show() }
+        // v5 Wave 4: a minimized wake asked for the dot state before the
+        // service existed — onCreate has no Intent, so the flag rides along
+        // in the companion (set by show(context, minimized=true)).
+        val startMinimized = pendingMinimized.also { pendingMinimized = false }
+        bubble = JimiBubble(this).also { it.show(minimized = startMinimized) }
         publishShowing()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Minimized wake while the bubble is already showing: shrink it.
+        if (intent?.action == null && intent?.getBooleanExtra(EXTRA_MINIMIZED, false) == true) {
+            bubble?.minimizeToDot()
+        }
         when (intent?.action) {
             ACTION_HIDE -> {
                 bubble?.hide()
@@ -138,6 +146,16 @@ class BubbleService : Service() {
         const val ACTION_AUTO_HIDE = "com.jimi.bubble.AUTO_HIDE"
         const val EXTRA_TEXT = "text"
         const val EXTRA_PROGRESS = "progress"
+        /** Minimized-wake flag: open the bubble as a small dot, not the full panel. */
+        const val EXTRA_MINIMIZED = "minimized"
+
+        /**
+         * v5 Wave 4: set by [show] before the service starts, read once in
+         * [onCreate] (which receives no Intent). Volatile: the caller may be
+         * any thread; the service reads it on the main thread.
+         */
+        @Volatile
+        var pendingMinimized = false
 
         /**
          * True while the app itself is in the foreground: the bubble steps aside so it
@@ -160,9 +178,14 @@ class BubbleService : Service() {
          * (or was already running); false when the start was rejected — e.g. the
          * overlay permission is missing — so the caller can tell the user instead
          * of silently dropping to the background.
+         *
+         * v5 Wave 4: [minimized] opens the bubble as a small dot (assistant /
+         * tile wake) instead of the full panel.
          */
-        fun show(context: Context): Boolean {
+        fun show(context: Context, minimized: Boolean = false): Boolean {
+            if (minimized) pendingMinimized = true
             val intent = Intent(context, BubbleService::class.java)
+                .putExtra(EXTRA_MINIMIZED, minimized)
             return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)

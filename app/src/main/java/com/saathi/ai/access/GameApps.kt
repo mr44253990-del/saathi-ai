@@ -2,7 +2,6 @@ package com.saathi.ai.access
 
 import android.content.Context
 import android.graphics.Rect
-import com.saathi.ai.create.GameEngine
 
 /**
  * Playing the games that are **installed on the phone** — not a simulation inside
@@ -16,11 +15,17 @@ import com.saathi.ai.create.GameEngine
  *    fresh screenshot so *it* picks the token and we tap the exact pixel.
  *  • **Chess** — map algebraic squares (e2, e4…) onto the detected board rectangle
  *    and move with a real drag, plus a tap-tap fallback for apps that prefer it.
- *  • **Carrom** — delegates to [PhoneTools.strikeCarrom], which already computes the
- *    pocket angle and flicks the striker.
+ *  • **Carrom** — delegates to [PhoneTools.strikeCarrom], which flicks the
+ *    striker straight toward the centre coins (no pocket-angle computation
+ *    anymore — aimed shots go through screen_look + gesture drag).
  *
  * Everything reports what was *detected* versus *assumed*, so a wrong guess is
  * visible instead of being presented as a win.
+ *
+ * v5 Wave 2: the in-app boards are gone — this class only drives games
+ * installed on the phone now.
+ * [open]/[play]/[status] stay because the model tools game_open/game_play/
+ * game_status (ToolExecutor, out of this wave's scope) still call them.
  */
 class GameApps(private val context: Context) {
 
@@ -165,10 +170,10 @@ class GameApps(private val context: Context) {
     private fun playChess(svc: JimiAccessibilityService, action: String): String {
         val move = Regex("([a-h][1-8])\\s*[-x→ ]?\\s*([a-h][1-8])").find(action)
         if (move == null) {
-            // Not a move: show the position and offer the legal ones.
-            val state = GameEngine.chess ?: GameEngine.ChessState().also { GameEngine.chess = it }
+            // Not a move: show the board area and ask for one. (The in-app
+            // board engine is gone — no in-app chess state is kept anymore.)
             return "চাল বোঝা যায়নি (ফরম্যাট: e2e4 বা e2-e4)।\n" +
-                "বোর্ডের এলাকা: ${boardRect(svc)}\n" + GameEngine.chessBoard(state)
+                "বোর্ডের এলাকা: ${boardRect(svc)}"
         }
         val from = move.groupValues[1]
         val to = move.groupValues[2]

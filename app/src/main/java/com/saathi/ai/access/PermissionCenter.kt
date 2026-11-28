@@ -156,14 +156,32 @@ object PermissionCenter {
             )
         )
 
-        // Accessibility.
+        // Accessibility — with the v5 Wave 3 watchdog state: a service that
+        // was enabled and then died gets its own "বন্ধ হয়ে গেছে" card on top
+        // of the normal row, so the user sees the loss instead of a generic
+        // "REQUIRED" line.
         val a11y = JimiAccessibilityService.isEnabled()
+        val a11yLost = A11yWatchdog.lostWhileEnabled(context)
+        if (a11yLost) {
+            list.add(
+                Row(
+                    "accessibility_lost", "Accessibility বন্ধ হয়ে গেছে — আবার চালু করো",
+                    "সার্ভিসটি চালু ছিল, কিন্তু Android/সিস্টেম বন্ধ করে দিয়েছে — " +
+                        "স্ক্রিন পড়া, ট্যাপ/টাইপ/স্ক্রল, অটোপাইলট ও স্ক্রিনশট ভিশন এখন চলবে না",
+                    Level.REQUIRED, Need.CORE,
+                    "এক ট্যাপে ঠিক করতে: এই কার্ডে «আবার চালু করো» চাপো (Shizuku থাকলে Jimi নিজেই " +
+                        "চালু করে দেবে); না হলে সেটিংস → Accessibility → Downloaded services → Jimi → চালু করো",
+                    true
+                )
+            )
+        }
         list.add(
             Row(
                 "accessibility", "অ্যাক্সেসিবিলিটি সার্ভিস",
                 "স্ক্রিন পড়া, ট্যাপ/টাইপ/স্ক্রল, অটোপাইলট ও স্ক্রিনশট ভিশন",
                 if (a11y) Level.GRANTED else Level.REQUIRED, Need.CORE,
-                "সেটিংস → Accessibility → Downloaded services → Jimi → চালু করো", true
+                if (a11yLost) A11yWatchdog.oneTapGuidance(context)
+                else "সেটিংস → Accessibility → Downloaded services → Jimi → চালু করো", true
             )
         )
 
@@ -303,11 +321,23 @@ object PermissionCenter {
 
     // ----------------------------------------------------------------- report
 
+    /** v5 Wave 3 — watchdog state: was the service on, then killed? */
+    fun accessibilityLost(context: Context): Boolean =
+        A11yWatchdog.lostWhileEnabled(context)
+
+    /** The "Accessibility বন্ধ হয়ে গেছে — আবার চালু করো" card, or null. */
+    fun accessibilityLostCard(context: Context): Row? =
+        rows(context).firstOrNull { it.id == "accessibility_lost" }
+
     /** Full dashboard text — also what the model gets when it asks. */
     fun dashboard(context: Context): String {
         val rows = rows(context)
         return buildString {
             appendLine("পারমিশন ও ক্ষমতার ড্যাশবোর্ড")
+            if (accessibilityLost(context)) {
+                appendLine("সতর্কতা: Accessibility বন্ধ হয়ে গেছে — আবার চালু করো " +
+                    "(permission_fix দিয়ে এক ট্যাপে ঠিক করার চেষ্টা করো; Shizuku থাকলে Jimi নিজেই চালু করবে)")
+            }
             appendLine("কার্যকর কন্ট্রোল স্তর: ${effectiveLevel(context)}")
             appendLine("স্কোর: ${score(context)}% · আবশ্যক বাকি: ${rows.count { it.level == Level.REQUIRED }}টি")
             appendLine()
@@ -383,12 +413,15 @@ object PermissionCenter {
         ShizukuBridge.attach(context)
         return try {
             when (id) {
-                "accessibility" -> {
-                    val direct = ShizukuBridge.enableAccessibility(context)
-                    if (direct.startsWith("অ্যাক্সেসিবিলিটি সার্ভিস চালু")) direct
-                    else {
-                        openSettings(context, Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                        "সেটিংস খুলে দিয়েছি: Downloaded services → Jimi → চালু করো ($direct)"
+                "accessibility", "accessibility_lost" -> {
+                    // v5 Wave 3: watchdog first — Shizuku থাকলে নিজেই আবার চালু
+                    // করবে; না থাকলে সেটিংস খুলে বাংলায় এক-ট্যাপ নির্দেশনা দেবে।
+                    val repaired = A11yWatchdog.tryRepair(context)
+                    if (JimiAccessibilityService.isEnabled()) {
+                        repaired
+                    } else {
+                        A11yWatchdog.openSettings(context)
+                        "সেটিংস খুলে দিয়েছি: Downloaded services → Jimi → চালু করো\n$repaired"
                     }
                 }
                 "overlay" -> {

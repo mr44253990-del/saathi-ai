@@ -30,6 +30,7 @@ import com.saathi.ai.live.SessionHub
 import com.saathi.ai.live.SessionState
 import com.saathi.ai.ui.theme.JimiThemes
 import com.saathi.ai.ui.theme.withAccent
+import com.saathi.ai.ui.toolLabel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,7 +77,8 @@ class JimiBubble(private val context: Context) {
     private lateinit var strip: LinearLayout
     private lateinit var orbColumn: LinearLayout
     private lateinit var minimizeBtn: View
-    private lateinit var minimizeLabel: TextView
+    private lateinit var chevron: ChevronDownView
+    private lateinit var minimizedLine: TextView
 
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collector: Job? = null
@@ -96,8 +98,16 @@ class JimiBubble(private val context: Context) {
 
     // ------------------------------------------------------------------ window
 
-    fun show() {
-        if (isShowing) return
+    /**
+     * v5 Wave 4: [minimized] opens the bubble straight in its small-dot state
+     * (orb only, panel hidden) — the minimized wake from the assistant / tile.
+     * A tap on the dot restores the full bubble.
+     */
+    fun show(minimized: Boolean = false) {
+        if (isShowing) {
+            if (minimized) minimizeToDot()
+            return
+        }
         if (!android.provider.Settings.canDrawOverlays(context)) return
         // hide() cancels the scope; a re-shown instance needs a fresh one
         if (!scope.isActive) scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -125,10 +135,12 @@ class JimiBubble(private val context: Context) {
             FrameLayout.LayoutParams(dp(196), lineHeight * maxLines + dp(14))
         )
 
-        // Minimize control under the orb: a 48dp chevron-down button with a small
-        // "ছোট করো" label. Tapping it shrinks the bubble to an orb-only dot
-        // (minimize); it never stops the service — that is Dismiss's job.
-        minimizeBtn = ChevronDownView(context).apply {
+        // Minimize toggle under the orb: one small chevron (28dp) inside a 48dp
+        // touch target, no label. Tap toggles minimize/maximize; it never stops
+        // the service — that is Dismiss's job. While minimized the chevron flips
+        // up (tap to restore) and the live-action line scrolls underneath.
+        chevron = ChevronDownView(context)
+        minimizeBtn = FrameLayout(context).apply {
             contentDescription = "ছোট করো"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -136,13 +148,18 @@ class JimiBubble(private val context: Context) {
                 setStroke(dp(1), 0x33FFFFFF)
             }
             isClickable = true
-            setOnClickListener { minimize() }
+            setOnClickListener { if (minimized) restore() else minimize() }
+            addView(chevron, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
         }
-        minimizeLabel = TextView(context).apply {
-            text = "ছোট করো"
+        minimizedLine = TextView(context).apply {
             setTextColor(0xFFB9C4E8.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isSelected = true
+            visibility = View.GONE
         }
         orbColumn = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -151,11 +168,8 @@ class JimiBubble(private val context: Context) {
         orbColumn.addView(orb, LinearLayout.LayoutParams(dp(50), dp(50)))
         orbColumn.addView(minimizeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
         orbColumn.addView(
-            minimizeLabel,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            minimizedLine,
+            LinearLayout.LayoutParams(dp(160), LinearLayout.LayoutParams.WRAP_CONTENT)
         )
 
         val row = LinearLayout(context).apply {
@@ -200,6 +214,7 @@ class JimiBubble(private val context: Context) {
         root = frame
         observe()
         orb.start()
+        if (minimized) minimize()
     }
 
     fun hide() {
@@ -308,9 +323,10 @@ class JimiBubble(private val context: Context) {
             st.error != null -> st.error!!
             st.modelText.isNotBlank() -> st.modelText
             st.userText.isNotBlank() -> st.userText
-            st.lastTool.isNotBlank() -> st.lastTool
+            st.lastTool.isNotBlank() -> toolLabel(st.lastTool)
             else -> ""
         }
+        if (minimized) updateMinimizedLine(liveActionText(st))
         if (line.isNotBlank() && line != lastLine) {
             lastLine = line
             val color = when {
@@ -326,6 +342,28 @@ class JimiBubble(private val context: Context) {
 
     private var lastLine = ""
 
+    /**
+     * The one live-action line, same source as the in-app NowBar
+     * ([SessionState.currentAction]): the TaskBoard's current step first, then
+     * what Jimi is saying/hearing/doing. A raw tool name is never shown.
+     */
+    private fun liveActionText(st: SessionState): String = when {
+        st.taskText.isNotBlank() -> st.taskText
+        st.phase == Phase.THINKING && st.lastTool.isNotBlank() -> toolLabel(st.lastTool)
+        else -> st.currentAction
+    }
+
+    /** Minimized-dot line: "এখন এই অ্যাকশন হচ্ছে: …", scrolling; hidden when idle. */
+    private fun updateMinimizedLine(action: String) {
+        if (!minimized || root == null) return
+        if (action.isBlank()) {
+            minimizedLine.visibility = View.GONE
+        } else {
+            minimizedLine.text = "এখন এই অ্যাকশন হচ্ছে: ${action.take(200)}"
+            minimizedLine.visibility = View.VISIBLE
+        }
+    }
+
     // ------------------------------------------------------- rising transcript
 
     /**
@@ -336,6 +374,12 @@ class JimiBubble(private val context: Context) {
     private fun addLine(text: String, color: Int) {
         if (root == null) return
         if (prefs.bubbleStyle == "orb") return
+        // Minimized: never pop the panel back open — the scrolling dot line
+        // carries the update instead.
+        if (minimized) {
+            updateMinimizedLine(text)
+            return
+        }
         expand()
 
         val tv = TextView(context).apply {
@@ -390,8 +434,15 @@ class JimiBubble(private val context: Context) {
 
     /**
      * Shrink to an orb-only dot. The service and the session keep running —
-     * unlike Dismiss, nothing is stopped. A tap on the dot calls [restore].
+     * unlike Dismiss, nothing is stopped. The chevron stays visible, flipped
+     * up, and the scrolling live-action line appears underneath; a tap on the
+     * chevron (or on the dot) calls [restore].
      */
+    /** Public entry for an already-showing bubble: shrink it to the dot. */
+    fun minimizeToDot() {
+        minimize()
+    }
+
     private fun minimize() {
         if (minimized || root == null) return
         minimized = true
@@ -400,10 +451,11 @@ class JimiBubble(private val context: Context) {
         expanded = false
         panel.animate().cancel()
         panel.visibility = View.GONE
-        minimizeBtn.visibility = View.GONE
-        minimizeLabel.visibility = View.GONE
+        chevron.rotation = 180f
+        minimizeBtn.contentDescription = "বড় করো"
         orb.layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
         orb.requestLayout()
+        updateMinimizedLine(liveActionText(SessionHub.state.value))
     }
 
     /** Bring the full bubble (orb + panel + minimize control) back. */
@@ -411,8 +463,9 @@ class JimiBubble(private val context: Context) {
         if (!minimized || root == null) return
         minimized = false
         orb.layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
-        minimizeBtn.visibility = View.VISIBLE
-        minimizeLabel.visibility = View.VISIBLE
+        chevron.rotation = 0f
+        minimizeBtn.contentDescription = "ছোট করো"
+        minimizedLine.visibility = View.GONE
         orb.requestLayout()
     }
 

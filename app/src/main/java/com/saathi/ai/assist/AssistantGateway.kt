@@ -1,5 +1,6 @@
 package com.saathi.ai.assist
 
+import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -21,6 +22,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.saathi.ai.MainActivity
+import com.saathi.ai.access.ShizukuBridge
+import com.saathi.ai.bubble.BubbleService
 import com.saathi.ai.capture.LiveSessionService
 import com.saathi.ai.data.SecurePrefs
 import com.saathi.ai.live.Phase
@@ -95,6 +98,14 @@ class JimiVoiceInteractionSession(private val ctx: Context) : VoiceInteractionSe
         startLiveSession()
         observeState()
 
+        // v5 Wave 4 — assistant entry opens the minimized screen automatically:
+        // the floating bubble IS the minimized Jimi. show(minimized=true) opens
+        // it as a small dot; the MainActivity intent below carries the same
+        // "minimized" extra, so the full app steps aside to the dot instead of
+        // staying full-screen. If the overlay permission is missing show()
+        // returns false and the session window above still works.
+        runCatching { BubbleService.show(ctx, minimized = true) }
+
         // Best effort: if the OS lets us, the full app takes over. If it refuses
         // (background activity launch rules) the session window above still works.
         runCatching {
@@ -103,6 +114,7 @@ class JimiVoiceInteractionSession(private val ctx: Context) : VoiceInteractionSe
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("wake", true)
                 putExtra("forceStart", true)
+                putExtra("minimized", true)
             }
             ctx.startActivity(open)
             // Give the activity a beat to appear before we step aside.
@@ -159,6 +171,19 @@ class JimiVoiceInteractionSession(private val ctx: Context) : VoiceInteractionSe
         scope = null
     }
 
+    /** "আবার যুক্ত হচ্ছি (২/৫)" — বাংলা অঙ্কে; কাউন্টার না থাকলে সাধারণ লাইন। */
+    private fun reconnectLine(st: SessionState): String =
+        if (st.reconnectAttempt > 0) {
+            "আবার যুক্ত হচ্ছি (${bn(st.reconnectAttempt)}/${bn(st.reconnectMax)})"
+        } else "আবার সংযোগ হচ্ছে…"
+
+    private fun bn(n: Int): String {
+        val digits = "০১২৩৪৫৬৭৮৯"
+        return n.toString().map { c ->
+            if (c in '0'..'9') digits[c - '0'] else c
+        }.joinToString("")
+    }
+
     private fun render(st: SessionState) {
         if (!this::statusText.isInitialized) return
 
@@ -167,7 +192,8 @@ class JimiVoiceInteractionSession(private val ctx: Context) : VoiceInteractionSe
             Phase.LISTENING -> if (st.micOn) "শুনছি — বলো" else "মাইক বন্ধ"
             Phase.THINKING -> "ভাবছি…"
             Phase.SPEAKING -> "বলছি…"
-            Phase.RECONNECTING -> "আবার সংযোগ হচ্ছে…"
+            // v5 Wave 4: কাউন্টারসহ — "আবার যুক্ত হচ্ছি (২/৫)".
+            Phase.RECONNECTING -> reconnectLine(st)
             Phase.ERROR -> st.error ?: "সমস্যা হয়েছে"
             Phase.ENDED -> "শেষ"
             Phase.IDLE -> "তৈরি"
@@ -407,6 +433,82 @@ object AssistantSetup {
         } catch (t: Throwable) {
             false
         }
+    }
+
+    /**
+     * True when the system holds Jimi as ROLE_ASSISTANT (Android 10+ role).
+     * Manifest note (v5 Wave 3, যাচাই করা): ROLE_ASSISTANT-এর জন্য আলাদা
+     * intent-filter লাগে না — রোলটি সেট হয় Settings UI বা Shizuku দিয়ে, আর
+     * অ্যাপকে বাছাইযোগ্য করে VoiceInteractionService ঘোষণাটি
+     * (BIND_VOICE_INTERACTION permission + android.voice_interaction
+     * meta-data + supportsAssist=true) — Manifest-এ সবই ঠিক আছে।
+     */
+    fun isRoleHeld(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return isOurServiceDefault(context)
+        return try {
+            val rm = context.getSystemService(RoleManager::class.java) ?: return false
+            rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+        } catch (t: Throwable) {
+            isOurServiceDefault(context)
+        }
+    }
+
+    /** Bangla step-by-step guide for becoming the default assistant. */
+    fun defaultAssistantGuide(context: Context): String = buildString {
+        val done = isRoleHeld(context) || isOurServiceDefault(context) ||
+            isOurActivityDefault(context)
+        appendLine(if (done) "Jimi এখন ডিফল্ট অ্যাসিস্ট্যান্ট হিসেবে সেট আছে।" else "Jimi এখনো ডিফল্ট অ্যাসিস্ট্যান্ট নয়।")
+        appendLine()
+        appendLine("ডিফল্ট অ্যাসিস্ট্যান্ট করার ধাপ (বাংলায়):")
+        appendLine("১. সেটিংস খোলো → অ্যাপ → ডিফল্ট অ্যাপ → ডিজিটাল অ্যাসিস্ট্যান্ট অ্যাপ।")
+        appendLine("২. তালিকা থেকে Jimi বেছে নাও।")
+        appendLine("৩. হোম বাটন চেপে ধরে দেখো — Jimi জেগে উঠবে ও মিনিমাইজড বাবল খুলবে।")
+        appendLine()
+        appendLine("সহজ পথ: Jimi-তে সেটিংস → «ডিফল্ট অ্যাসিস্ট্যান্ট করো» চাপো — সেটিংসের ঠিক পেজটা খুলে যাবে।")
+        if (ShizukuBridge.hasWriteSecureSettings(context)) {
+            appendLine("Shizuku সংযুক্ত আছে, তাই Jimi নিজেই এক ট্যাপে ডিফল্ট করে দিতে পারে — কোনো মেনু ঘোরা লাগবে না।")
+        } else {
+            appendLine("নোট: Shizuku/রুট থাকলে Jimi নিজেই এক ট্যাপে সেট করে দিতে পারে; না থাকলে ওপরের ধাপগুলো হাতে করতে হবে।")
+        }
+    }.trim()
+
+    /**
+     * Tries the direct path first (Shizuku → WRITE_SECURE_SETTINGS → assistant
+     * setting), otherwise opens the exact settings page. Returns honest Bangla.
+     */
+    fun requestDefaultAssistant(context: Context): String {
+        if (isRoleHeld(context) || isOurServiceDefault(context)) {
+            return "Jimi আগেই ডিফল্ট অ্যাসিস্ট্যান্ট হিসেবে সেট আছে"
+        }
+        val direct = runCatching { ShizukuBridge.setDefaultAssistant(context) }.getOrNull() ?: ""
+        if (direct.contains("সেট হয়েছে")) return direct
+        return if (openDefaultAssistantSettings(context)) {
+            "ডিজিটাল অ্যাসিস্ট্যান্ট সেটিংস খুলে দিয়েছি — তালিকা থেকে Jimi বেছে নাও।\n" +
+                "ধাপ: সেটিংস → অ্যাপ → ডিফল্ট অ্যাপ → ডিজিটাল অ্যাসিস্ট্যান্ট অ্যাপ → Jimi।" +
+                if (direct.isNotBlank()) "\n(সরাসরি সেট করা যায়নি: $direct)" else ""
+        } else {
+            "সেটিংস খোলা যায়নি। হাতে করো: সেটিংস → অ্যাপ → ডিফল্ট অ্যাপ → " +
+                "ডিজিটাল অ্যাসিস্ট্যান্ট অ্যাপ → Jimi।" +
+                if (direct.isNotBlank()) "\n(সরাসরি চেষ্টার ফল: $direct)" else ""
+        }
+    }
+
+    /** Opens the system default-assistant picker (tries several OEM paths). */
+    fun openDefaultAssistantSettings(context: Context): Boolean {
+        val candidates = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(Intent("android.settings.MANAGE_DEFAULT_APPS_SETTINGS"))
+                add(Intent("com.android.settings.APPLICATION_DEFAULT_APP_SETTINGS"))
+            }
+            add(Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS))
+            add(Intent(android.provider.Settings.ACTION_SETTINGS))
+        }
+        for (i in candidates) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val ok = runCatching { context.startActivity(i) }.isSuccess
+            if (ok) return true
+        }
+        return false
     }
 
     fun overlayAllowed(context: Context): Boolean =

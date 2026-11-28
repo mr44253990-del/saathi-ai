@@ -16,11 +16,46 @@ data class SessionState(
     val model: String = "",
     val lastTool: String = "",
     val bubbleMsg: String = "",
+    /**
+     * রিকানেক্ট কাউন্টার — UI-তে "আবার যুক্ত হচ্ছি (২/৫)" দেখানোর জন্য।
+     * [reconnectAttempt] 0 মানে এখন রিকানেক্ট চলছে না; সফল setup-এ 0-তে ফেরে।
+     */
+    val reconnectAttempt: Int = 0,
+    val reconnectMax: Int = 5,
     /** Live line from the background task runner, shown inside the bubble. */
     val taskText: String = "",
     /** 0..100 progress across the whole to-do board. */
     val taskProgress: Int = 0
-)
+) {
+    /**
+     * The single live-action line — one pattern everywhere (in-app banner,
+     * bubble panel, minimized dot). Task step first (the TaskBoard's current
+     * step, fed via [taskText]), then what Jimi is saying/hearing/doing.
+     * Blank = nothing is running, so the banner/dot line hides.
+     */
+    val currentAction: String
+        get() = when {
+            phase == Phase.ERROR -> error ?: "সমস্যা হয়েছে"
+            taskText.isNotBlank() -> taskText
+            phase == Phase.SPEAKING -> modelText.ifBlank { "বলছি…" }
+            phase == Phase.LISTENING -> userText.ifBlank { "শুনছি — বলো" }
+            phase == Phase.THINKING -> lastTool.ifBlank { modelText }.ifBlank { "ভাবছি…" }
+            // v5 Wave 4: RECONNECTING-এ কাউন্টারসহ — "আবার যুক্ত হচ্ছি (২/৫)".
+            // এটাই NowBar (Components) আর বাবলের ছোট-ডট লাইনের একমাত্র উৎস।
+            phase == Phase.RECONNECTING && reconnectAttempt > 0 ->
+                "আবার যুক্ত হচ্ছি (${bn(reconnectAttempt)}/${bn(reconnectMax)})"
+            phase == Phase.CONNECTING || phase == Phase.RECONNECTING -> "সেশন খোলা হচ্ছে…"
+            else -> ""
+        }
+}
+
+/** সংখ্যাকে বাংলা অঙ্কে — রিকানেক্ট কাউন্টার ("২/৫") দেখানোর জন্য। */
+private fun bn(n: Int): String {
+    val digits = "০১২৩৪৫৬৭৮৯"
+    return n.toString().map { c ->
+        if (c in '0'..'9') digits[c - '0'] else c
+    }.joinToString("")
+}
 
 /**
  * Single source of truth shared by the foreground service and the Compose UI.

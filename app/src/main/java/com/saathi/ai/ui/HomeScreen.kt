@@ -124,7 +124,7 @@ fun HomeScreen(
                             state.model.isBlank() -> theme.bangla + " থিম"
                             else -> state.model
                         },
-                        fontSize = 9.5.sp,
+                        fontSize = 14.sp,
                         color = p.textMuted,
                         letterSpacing = 0.3.sp
                     )
@@ -134,12 +134,11 @@ fun HomeScreen(
 
                 Spacer(Modifier.width(8.dp))
 
+                // Header holds at most 3 options (hub, minimize, settings).
+                // Memory and new chat moved to the capability strip below.
                 CircleIcon(SaathiIcons.Games, "হাব") { onOpenHub() }
-                CircleIcon(SaathiIcons.Brain, "মেমরি") { onOpenMemory() }
                 Spacer(Modifier.width(6.dp))
-                CircleIcon(SaathiIcons.Add, "নতুন চ্যাট") { onNewChat() }
-                Spacer(Modifier.width(6.dp))
-                MinimizeCircleIcon { onMinimize() }
+                CircleIcon(SaathiIcons.Minimize, "মিনিমাইজ") { onMinimize() }
                 Spacer(Modifier.width(6.dp))
                 CircleIcon(SaathiIcons.Settings, "সেটিংস") { onOpenSettings() }
             }
@@ -180,7 +179,7 @@ fun HomeScreen(
                                 .background(Color(0xCC000000))
                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                         ) {
-                            Text("LIVE", color = p.secondary, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Text("LIVE", color = p.secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -196,18 +195,8 @@ fun HomeScreen(
                     )
                 }
 
-                // what Jimi is doing right now
-                if (running && state.lastTool.isNotBlank()) {
-                    Pill(
-                        icon = SaathiIcons.Bolt,
-                        text = toolLabel(state.lastTool),
-                        color = p.secondary,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 10.dp)
-                    )
-                }
-
+                // Live work is shown by the single NowBar below the orb stage —
+                // no second tool pill here (one pattern, not two).
                 if (!accessibilityOn) {
                     Box(
                         modifier = Modifier
@@ -221,7 +210,7 @@ fun HomeScreen(
                             if (state.phase == Phase.IDLE) "Accessibility বন্ধ — ট্যাপ/স্ক্রল কাজ করবে না"
                             else "Accessibility বন্ধ — কাজ আটকে যেতে পারে",
                             color = Color(0xFFFFC078),
-                            fontSize = 9.5.sp
+                            fontSize = 14.sp
                         )
                     }
                 }
@@ -238,12 +227,12 @@ fun HomeScreen(
                 ) {
                     MiniCard(SaathiIcons.Task, "কাজের তালিকা") { onOpenTasks() }
                     MiniCard(SaathiIcons.Terminal, "টার্মিনাল/রুট") { onOpenHub() }
-                    MiniCard(SaathiIcons.Board, "আসল ক্যারম") { onOpenHub() }
                     MiniCard(SaathiIcons.Grid, "অ্যাপ চালায়") { onOpenHub() }
                     MiniCard(SaathiIcons.Gallery, "ছবি বোঝে") { onOpenHub() }
                     MiniCard(SaathiIcons.Videocam, "ভিডিও দেখে") { onOpenHub() }
                     MiniCard(SaathiIcons.Draw, "হাতে লেখে") { onOpenDraw() }
                     MiniCard(SaathiIcons.Brain, "মনে রাখে") { onOpenMemory() }
+                    MiniCard(SaathiIcons.Add, "নতুন চ্যাট") { onNewChat() }
                 }
             }
 
@@ -364,37 +353,6 @@ private fun CircleIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, la
     }
 }
 
-/**
- * Minimize, made findable among the header's five icons: bigger (44dp) than the
- * plain 38dp circles, filled with the assistant gradient instead of the flat
- * translucent fill, and labelled "ছোট করো" underneath so it reads at a glance.
- */
-@Composable
-private fun MinimizeCircleIcon(onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(listOf(jimi.primary, jimi.secondary))
-                )
-                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                .clickable { onClick() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                SaathiIcons.Minimize,
-                "মিনিমাইজ",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Spacer(Modifier.height(2.dp))
-        Text("ছোট করো", color = jimi.secondary, fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
 @Composable
 private fun Pill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -412,7 +370,7 @@ private fun Pill(
     ) {
         Icon(icon, null, tint = color, modifier = Modifier.size(12.dp))
         Spacer(Modifier.width(6.dp))
-        Text(text, color = color, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        Text(text, color = color, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -426,7 +384,7 @@ private fun QuickChip(label: String, onClick: () -> Unit) {
             .clickable { onClick() }
             .padding(horizontal = 13.dp, vertical = 8.dp)
     ) {
-        Text(label, color = jimi.textMuted, fontSize = 11.sp)
+        Text(label, color = jimi.textMuted, fontSize = 14.sp)
     }
 }
 
@@ -456,7 +414,7 @@ private fun ToggleChip(label: String, on: Boolean, onClick: () -> Unit) {
         Text(
             label,
             color = if (on) p.secondary else p.textMuted,
-            fontSize = 10.5.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium
         )
     }
@@ -537,7 +495,7 @@ private fun ControlDock(
                     maxLines = 3,
                     decorationBox = { inner ->
                         if (text.isEmpty()) {
-                            Text("লিখে বলো…", color = p.textMuted, fontSize = 13.sp)
+                            Text("লিখে বলো…", color = p.textMuted, fontSize = 14.sp)
                         }
                         inner()
                     }
@@ -609,7 +567,7 @@ private fun ControlDock(
                         .clickable { onSwitchCamera() }
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
-                    Text("ক্যামেরা বদলাও", color = p.textPrimary, fontSize = 11.sp)
+                    Text("ক্যামেরা বদলাও", color = p.textPrimary, fontSize = 14.sp)
                 }
             }
         }
@@ -688,6 +646,6 @@ private fun MiniCard(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
     ) {
         Icon(icon, contentDescription = null, tint = jimi.secondary, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(6.dp))
-        Text(label, color = jimi.textPrimary.copy(alpha = 0.85f), fontSize = 10.5.sp)
+        Text(label, color = jimi.textPrimary.copy(alpha = 0.85f), fontSize = 14.sp)
     }
 }

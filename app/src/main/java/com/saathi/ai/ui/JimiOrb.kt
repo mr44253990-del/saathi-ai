@@ -47,8 +47,11 @@ import kotlin.math.sin
  *
  * Perf: in IDLE/ENDED only the breathe animation runs — spin, spinBack and wave
  * are driven by [Animatable]s whose loops start only while the orb is active, so
- * an idle orb stops paying for rotation. `intensity` is the user's orb-intensity
- * setting ([SecurePrefs.orbIntensity]) and scales the orb's amplitude.
+ * an idle orb stops paying for rotation. The spectrum bars and the liquid core
+ * are not even drawn while idle (static geometry would still cost a full Canvas
+ * pass every frame); only the bloom, rings, rim and highlight remain.
+ * `intensity` is the user's orb-intensity setting ([SecurePrefs.orbIntensity])
+ * and scales the orb's amplitude.
  */
 @Composable
 fun JimiOrb(
@@ -106,8 +109,9 @@ fun JimiOrb(
 
             drawBloom(cx, cy, r, p, amp, breathe)
             drawRings(cx, cy, r, p, spin, spinBack, mood)
-            drawSpectrum(cx, cy, r, p, amp, level, spin)
-            drawCore(cx, cy, r * 0.70f, p, breathe, wave, amp, phase)
+            // IDLE/ENDED: no spectrum bars, no liquid — breathe only.
+            if (active) drawSpectrum(cx, cy, r, p, amp, level, spin)
+            drawCore(cx, cy, r * 0.70f, p, breathe, wave, amp, phase, drawLiquid = active)
             drawRim(cx, cy, r * 0.70f, p, amp)
             drawSpecular(cx, cy, r * 0.70f)
             if (spec.orbStyle == OrbStyle.PRISM || spec.orbStyle == OrbStyle.NEBULA) {
@@ -191,7 +195,7 @@ private fun DrawScope.drawSpectrum(
 /** Liquid core, strictly clipped to the nucleus circle — no straight edges. */
 private fun DrawScope.drawCore(
     cx: Float, cy: Float, r: Float, p: JimiPalette,
-    breathe: Float, wave: Float, amp: Float, phase: Phase
+    breathe: Float, wave: Float, amp: Float, phase: Phase, drawLiquid: Boolean
 ) {
     val rr = r * breathe
     val oval = Path().apply { addOval(Rect(cx - rr, cy - rr, cx + rr, cy + rr)) }
@@ -205,6 +209,17 @@ private fun DrawScope.drawCore(
         ),
         radius = rr, center = Offset(cx, cy)
     )
+
+    // Idle orb: no liquid wave at all — just the still core above.
+    if (!drawLiquid) {
+        if (phase == Phase.ERROR) {
+            drawCircle(
+                color = Color(0xFFFF6B81).copy(alpha = 0.22f),
+                radius = rr, center = Offset(cx, cy)
+            )
+        }
+        return
+    }
 
     clipPath(oval) {
         val steps = 36

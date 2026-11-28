@@ -32,6 +32,17 @@ class MicStream(
     @Volatile
     private var running = false
 
+    /**
+     * v5 টাস্ক ১১ — মাইক লেভেল throttle: প্রতি অডিও chunk-এ (~64ms) Hub-এ
+     * update পাঠালে Compose প্রতি সেকেন্ডে ~15 বার recompose হতো। এখন
+     * [LEVEL_THROTTLE_MS]-এ একবারের বেশি [onLevel] ডাকা হয় না; মাঝের
+     * মানগুলোর মধ্যে সর্বোচ্চটাই পাঠানো হয়, যাতে orb-এর নড়াচড়া হারিয়ে
+     * না যায়। stop()-এ শেষবার 0 পাঠানো হয় (throttle ছাড়া)।
+     */
+    private var lastLevelAt = 0L
+    private var pendingLevel = 0f
+    private var hasPendingLevel = false
+
     val isRunning: Boolean get() = running
 
     @SuppressLint("MissingPermission")
@@ -85,11 +96,27 @@ class MicStream(
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     onChunk(buffer.copyOf(read))
-                    onLevel(levelOf(buffer, read))
+                    emitLevelThrottled(levelOf(buffer, read))
                 } else if (read < 0) {
                     break
                 }
             }
+        }
+    }
+
+    /** 120ms-এ একবারের বেশি level পাঠায় না; মাঝের সর্বোচ্চ মানটা রাখে। */
+    private fun emitLevelThrottled(level: Float) {
+        val now = System.currentTimeMillis()
+        if (level > pendingLevel) {
+            pendingLevel = level
+            hasPendingLevel = true
+        }
+        if (now - lastLevelAt >= LEVEL_THROTTLE_MS && hasPendingLevel) {
+            lastLevelAt = now
+            val emit = pendingLevel
+            pendingLevel = 0f
+            hasPendingLevel = false
+            onLevel(emit)
         }
     }
 
@@ -106,6 +133,9 @@ class MicStream(
             agc?.release()
         }
         aec = null; ns = null; agc = null
+        lastLevelAt = 0L
+        pendingLevel = 0f
+        hasPendingLevel = false
         onLevel(0f)
     }
 
@@ -124,6 +154,8 @@ class MicStream(
     companion object {
         const val SAMPLE_RATE = 16_000
         private const val CHUNK_BYTES = 2_048 // ~64 ms of audio
+        /** মাইক লেভেল callback-এর সর্বনিম্ন বিরতি (v5 টাস্ক ১১): 120ms। */
+        private const val LEVEL_THROTTLE_MS = 120L
     }
 }
 

@@ -69,6 +69,33 @@ class VisionLab(private val context: Context) {
             "অনিশ্চিত হলে «সম্ভবত» লিখো — অনুমানকে নিশ্চিত তথ্যের মতো দেখিও না।"
     ).let { if (it.startsWith("ব্যর্থ")) it else "সফল: বস্তু শনাক্ত করা হয়েছে\n$it" }
 
+    /**
+     * v5: এক ছবির পুরো বর্ণনা — OCR (লেখা) + অবজেক্ট বর্ণনা + অফলাইন
+     * তথ্য (আকার/আলো/রং) এক রিপোর্টে। "এই ছবিতে কী আছে" প্রশ্নের একটাই
+     * উত্তর; আলাদা আলাদা ocr/detect ডাকতে হয় না। API কী না থাকলে মডেলের
+     * দুটো অংশই বাদ যায়, কিন্তু অফলাইন তথ্যটুকু তবু দেওয়া হয় — মিথ্যা
+     * "পড়েছি" নয়, কোন অংশটা হয়নি তা লেখা থাকে।
+     */
+    fun describeFull(path: String): String {
+        val offline = facts(path)
+        if (!prefs.isConfigured) {
+            return "$offline\n" +
+                "আংশিক: API কী নেই — ছবির লেখা (OCR) ও বস্তু শনাক্ত করতে মডেল দরকার। " +
+                "উপরের তথ্যটুকুই অফলাইনে পাওয়া গেছে।"
+        }
+        val text = ocr(path)
+        val objects = detect(path)
+        return buildString {
+            appendLine("সফল: ছবির পুরো বর্ণনা")
+            appendLine("— লেখা (OCR) —")
+            appendLine(text.substringAfter("\n", text))
+            appendLine("— বস্তু —")
+            appendLine(objects.substringAfter("\n", objects))
+            appendLine("— ছবির তথ্য (অফলাইন) —")
+            append(offline.substringAfter("\n", offline))
+        }
+    }
+
     /** Side-by-side comparison of two images. */
     fun compare(pathA: String, pathB: String, question: String = "পার্থক্যগুলো কী?"): String {
         val a = File(pathA); val b = File(pathB)
@@ -315,6 +342,7 @@ class VisionLab(private val context: Context) {
         appendLine("ছবি ল্যাব — যা যা পারি:")
         appendLine("• ocr: ছবি থেকে লেখা হুবহু বের করা (মডেল দরকার)")
         appendLine("• detect: কী কী আছে, কোথায়, কতটা জায়গা জুড়ে (মডেল দরকার)")
+        appendLine("• describeFull: OCR + বস্তু বর্ণনা + অফলাইন তথ্য এক রিপোর্টে (মডেল দরকার; কী না থাকলে শুধু অফলাইন অংশ)")
         appendLine("• compare: দুটি ছবির পার্থক্য (মডেল দরকার)")
         appendLine("• enhance: আপস্কেল + কনট্রাস্ট + শার্পেন (অফলাইন)")
         appendLine("• removeBackground: কোণা থেকে ফ্লাড-ফিল করে স্বচ্ছ PNG (অফলাইন)")

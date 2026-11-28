@@ -97,7 +97,10 @@ class ScreenFrameSource(private val context: Context) {
                     val bitmap = imageToBitmap(image)
                     val scaled = scaleDown(bitmap)
                     val out = ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 55, out)
+                    // v5: JPEG মান 55 → 72 — 55-এ ছোট লেখা (সেটিংস/চ্যাট)
+                    // ঝাপসা হয়ে মডেল পড়তে পারত না। রেট 1fps-ই আছে (Live
+                    // API-র সর্বোচ্চ), শুধু প্রতি ফ্রেম এখন পড়ার মতো।
+                    scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
                     if (scaled != bitmap) scaled.recycle()
                     bitmap.recycle()
                     onFrame(out.toByteArray())
@@ -181,7 +184,14 @@ class ScreenFrameSource(private val context: Context) {
     }
 
     companion object {
-        private const val TARGET_WIDTH = 720
+        /**
+         * v5 যাচাই: Live API ভিডিও সর্বোচ্চ 1fps নেয়, তাই FRAME_INTERVAL_MS
+         * 1000ms-ই থাকল। 720px চওড়ায় ফোনের ছোট লেখা পড়া যেত না বলে
+         * TARGET_WIDTH 720 → 960 (JPEG 72) — এক ফ্রেমে ~2 গুণ বাইট, কিন্তু
+         * সেকেন্ডে 1 ফ্রেম বলে ব্যান্ডউইথ এখনো সামান্য।
+         */
+        private const val TARGET_WIDTH = 960
+        private const val JPEG_QUALITY = 72
         private const val FRAME_INTERVAL_MS = 1_000L
     }
 }

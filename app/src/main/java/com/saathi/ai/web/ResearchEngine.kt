@@ -117,6 +117,16 @@ class ResearchEngine(private val context: Context) {
         return "সফল: রিসার্চ সম্পন্ন — ${list.size}টি সোর্স যাচাই করা হয়েছে\n\n$report"
     }
 
+    /**
+     * সার্কিট/3D প্লেবুকের "নতুন কম্পোনেন্ট খোঁজো" ধাপ (v5 Wave 3): ডেটাশিট,
+     * পিনআউট ও টিউটোরিয়াল খোঁজে — প্লেবুকের মান/হিসাব এই রিসার্চ ছাড়া বসানো
+     * হয় না। শুধু research()-এর ওপর চাপানো মোড়ক, নতুন সার্চ ইঞ্জিন নয়।
+     */
+    fun researchComponent(name: String): String {
+        if (name.isBlank()) return "ব্যর্থ: কোন কম্পোনেন্ট খুঁজব সেটা বলো"
+        return research("$name component datasheet pinout tutorial", sources = 3)
+    }
+
     /** One summarising call over arbitrary text (used by other agents too). */
     fun summarize(text: String, ask: String = "মূল পয়েন্টগুলো বাংলায় সংক্ষেপে লেখো"): String {
         if (text.isBlank()) return "ব্যর্থ: সারসংক্ষেপ করার মতো লেখা নেই"

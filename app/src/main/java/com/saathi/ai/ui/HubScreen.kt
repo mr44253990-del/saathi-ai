@@ -41,7 +41,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.saathi.ai.access.HealthInsights
-import com.saathi.ai.live.Phase
 import com.saathi.ai.live.SessionHub
 import com.saathi.ai.ui.theme.jimi
 import kotlinx.coroutines.Dispatchers
@@ -68,7 +67,6 @@ fun HubScreen(
     onOpenThemes: () -> Unit,
     onOpenDraw: () -> Unit,
     onOpenFiles: () -> Unit,
-    onOpenGames: () -> Unit,
     onOpenTasks: () -> Unit,
     onBack: () -> Unit,
     // v3 control centre (task engine, browser, audio, memory, health, automations).
@@ -157,11 +155,11 @@ fun HubScreen(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Jimi হাব", color = jimi.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text("Jimi হাব", color = jimi.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                         Text(
                             if (accessibilityHealthy) "সব সিস্টেম চালু" else "Accessibility বন্ধ — কিছু কাজ আটকাবে",
                             color = if (accessibilityHealthy) jimi.secondary else Color(0xFFFFB86B),
-                            fontSize = 11.sp
+                            fontSize = 14.sp
                         )
                     }
                     Box(
@@ -211,8 +209,8 @@ fun HubScreen(
                         Text(
                             "কথা বলো, বাকিটা\nJimi করে দেবে",
                             color = jimi.textMuted,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
                         )
                     }
                 }
@@ -239,7 +237,7 @@ fun HubScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(SaathiIcons.Pulse, null, tint = jimi.accent, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("হেলথ", color = jimi.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("হেলথ", color = jimi.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.weight(1f))
                             if (!healthBusy) {
                                 Box(Modifier.clickable { health = null }.padding(3.dp)) {
@@ -248,12 +246,12 @@ fun HubScreen(
                             }
                         }
                         Spacer(Modifier.height(7.dp))
-                        Text(h, color = jimi.textMuted, fontSize = 11.sp, lineHeight = 16.sp)
+                        Text(h, color = jimi.textMuted, fontSize = 14.sp, lineHeight = 20.sp)
                     }
                 }
 
                 Spacer(Modifier.height(16.dp))
-                Text("পেজ", color = jimi.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("পেজ", color = jimi.textMuted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
 
                 // ---------------------------------------------------- nav tiles
@@ -264,13 +262,12 @@ fun HubScreen(
                     SaathiIcons.Bolt, onOpenControl
                 )
                 HubTile("ফাইল", "খোঁজা, খোলা, শেয়ার, মুছে ফেলা — নিজের ম্যানেজারে", SaathiIcons.Folder, onOpenFiles)
-                HubTile("গেম", "ফোনের আসল লুডু/দাবা/ক্যারম অ্যাপে খেলে", SaathiIcons.Games, onOpenGames)
                 HubTile("মেমরি ও রিমাইন্ডার", "কী মনে আছে, কী করতে হবে", SaathiIcons.Brain, onOpenMemory)
                 HubTile("আঁকা ও ডিজাইন", "নিজে হাতে আঁকে, ছবি বানায় ও এডিট করে", SaathiIcons.Draw, onOpenDraw)
                 HubTile("চেহারা ও থিম", "১২টি থিম, সাথে কাস্টম রঙ", SaathiIcons.Palette, onOpenThemes)
 
                 Spacer(Modifier.height(18.dp))
-                Text("সক্ষমতা", color = jimi.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("সক্ষমতা", color = jimi.textMuted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 CapabilityGrid()
 
@@ -326,8 +323,8 @@ private fun Stat(label: String, value: String, sub: String, modifier: Modifier =
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(value, color = jimi.secondary, fontSize = 19.sp, fontWeight = FontWeight.Black)
-        Text(label, color = jimi.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-        Text(sub, color = jimi.textMuted, fontSize = 9.sp, maxLines = 1)
+        Text(label, color = jimi.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(sub, color = jimi.textMuted, fontSize = 12.sp, maxLines = 1)
     }
 }
 
@@ -360,7 +357,7 @@ private fun HubTile(title: String, subtitle: String, icon: ImageVector, onClick:
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = jimi.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = jimi.textMuted, fontSize = 10.5.sp)
+            Text(subtitle, color = jimi.textMuted, fontSize = 14.sp)
         }
         Icon(SaathiIcons.ArrowRight, null, tint = jimi.textMuted, modifier = Modifier.size(15.dp))
     }
@@ -379,8 +376,7 @@ private fun CapabilityGrid() {
         "ছবি/ভিডিও/অডিও" to "দেখে বোঝে, ফ্রেম বের করে, ট্রান্সক্রাইব করে",
         "ফাইল" to "কপি/মুভ/শেয়ার, আর ট্যাপ করলেই খোলে",
         "পেমেন্ট" to "স্ক্রিন খুলে থেমে যায় — চূড়ান্ত ট্যাপ তোমার",
-        "স্বাস্থ্য ও পরামর্শ" to "ব্যাটারি/স্টোরেজ/র‍্যাম দেখে পরামর্শ, নিজে সারায়",
-        "গেম" to "ফোনের আসল লুডু, দাবা, ক্যারম বোর্ড"
+        "স্বাস্থ্য ও পরামর্শ" to "ব্যাটারি/স্টোরেজ/র‍্যাম দেখে পরামর্শ, নিজে সারায়"
     )
     items.chunked(2).forEach { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -393,8 +389,8 @@ private fun CapabilityGrid() {
                         .background(Color.White.copy(alpha = 0.04f))
                         .padding(12.dp)
                 ) {
-                    Text(title, color = jimi.secondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text(sub, color = jimi.textMuted, fontSize = 9.5.sp, lineHeight = 14.sp)
+                    Text(title, color = jimi.secondary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(sub, color = jimi.textMuted, fontSize = 14.sp, lineHeight = 20.sp)
                 }
             }
             if (row.size == 1) Spacer(Modifier.weight(1f))

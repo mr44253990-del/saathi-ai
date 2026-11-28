@@ -134,8 +134,20 @@ class MediaUnderstanding(private val context: Context) {
 
     // ---------------------------------------------------------------- video
 
+    /** একটি নমুনা ফ্রেম — আসল টাইমস্ট্যাম্পসহ (ভিডিওর ভেতরের সময়)। */
+    data class TimestampedFrame(val atMs: Long, val jpeg: ByteArray)
+
     /** Extracts up to [frames] stills from a video so they can be looked at. */
-    fun videoFrames(path: String, frames: Int = 3, maxSide: Int = 640): List<ByteArray> {
+    fun videoFrames(path: String, frames: Int = 3, maxSide: Int = 640): List<ByteArray> =
+        videoFramesAt(path, frames, maxSide).map { it.jpeg }
+
+    /**
+     * v5: টাইমস্ট্যাম্পসহ ফ্রেম স্যাম্পল। আগের [videoFrames] শুধু JPEG
+     * ফেরত দিত — সময়টা VideoLab আন্দাজে বসাত। এখন প্রতিটা ফ্রেমের আসল
+     * atMs সঙ্গে থাকে, তাই "১২.৩ সেকেন্ডে কী আছে" প্রশ্নের উত্তর ভুল
+     * সময়ে যায় না। ফ্রেমগুলো ভিডিওজুড়ে সমান বিরতিতে নেওয়া হয়।
+     */
+    fun videoFramesAt(path: String, frames: Int = 3, maxSide: Int = 640): List<TimestampedFrame> {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(path)
@@ -143,15 +155,45 @@ class MediaUnderstanding(private val context: Context) {
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
             if (durationMs <= 0) return emptyList()
-            (0 until frames.coerceIn(1, 6)).mapNotNull { i ->
-                val at = durationMs * (i + 1) / (frames + 1) * 1000
-                val frame = retriever.getFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val count = frames.coerceIn(1, 12)
+            (0 until count).mapNotNull { i ->
+                val at = durationMs * (i + 1) / (count + 1)
+                val frame = retriever.getFrameAtTime(at * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?: return@mapNotNull null
                 val scaled = downscale(frame, maxSide)
-                toJpeg(scaled, 72)
+                TimestampedFrame(at, toJpeg(scaled, 72))
             }
         } catch (t: Throwable) {
             emptyList()
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * v5: ভিডিওর অডিও ট্র্যাকের খবর — ফ্রেম দেখে শব্দ বোঝা যায় না, তাই
+     * অডিও আছে কি না, কতক্ষণ, কী ফরম্যাট — সেটা আলাদা করে জানাতে হয়।
+     * শোনা (ট্রান্সক্রাইব/বর্ণনা) এখানে হয় না: সেটা করতে অডিও আলাদা করে
+     * মডেলকে শোনাতে হয় (VideoLab.audioTrack দেখো)।
+     */
+    fun audioTrackInfo(path: String): String {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            val hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val secs = dur / 1000
+            if (hasAudio != "yes") {
+                "অডিও ট্র্যাক নেই — ভিডিওটি নিঃশব্দ (দৈর্ঘ্য ${secs / 60}মি ${secs % 60}সে)"
+            } else {
+                val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                "অডিও ট্র্যাক আছে (দৈর্ঘ্য ${secs / 60}মি ${secs % 60}সে" +
+                    (bitrate?.toLongOrNull()?.let { ", মোট বিটরেট ${it / 1000} kbps" } ?: "") +
+                    ") — ফ্রেম থেকে শব্দ বোঝা যায় না; শুনতে অডিও আলাদা করে চালাতে হবে"
+            }
+        } catch (t: Throwable) {
+            "অডিও ট্র্যাক পড়া গেল না"
         } finally {
             runCatching { retriever.release() }
         }

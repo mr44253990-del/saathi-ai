@@ -9,6 +9,7 @@ import android.service.quicksettings.TileService
 import androidx.annotation.RequiresApi
 import com.saathi.ai.MainActivity
 import com.saathi.ai.R
+import com.saathi.ai.bubble.BubbleService
 import com.saathi.ai.live.Phase
 import com.saathi.ai.live.SessionHub
 
@@ -42,10 +43,17 @@ class JimiTileService : TileService() {
         super.onClick()
         SessionHub.update { it.copy(phase = Phase.CONNECTING) }
 
+        // v5 Wave 4 — tile tap opens the minimized screen automatically: the
+        // floating bubble IS the minimized Jimi. show(minimized=true) opens it
+        // as a small dot, and the "minimized" extra below makes MainActivity
+        // step aside to that dot instead of staying full-screen.
+        runCatching { BubbleService.show(this, minimized = true) }
+
         val open = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(HotwordService.EXTRA_WAKE, true)
+            putExtra("minimized", true)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

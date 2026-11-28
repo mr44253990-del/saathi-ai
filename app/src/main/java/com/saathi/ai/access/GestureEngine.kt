@@ -193,6 +193,81 @@ class GestureEngine(private val service: AccessibilityService) {
         return drag(w * 0.5f, h * 0.01f, w * 0.5f, h * 0.62f, 300)
     }
 
+    // ---------------------------------------------------------------- multi-finger tap / zoom
+
+    /**
+     * Multi-finger tap, 2–10 fingers. 5–7 fingers together is supported.
+     *
+     * [mode] = "together" (default): all fingers press at the same time in one
+     * dispatch — the multi-finger shortcut / chord tap. "sequence": one finger
+     * after another, for apps that read taps in order. Anything outside 2..10
+     * returns false instead of silently doing a partial tap.
+     */
+    fun multiTap(
+        fingers: Int,
+        mode: String = "together",
+        holdMs: Long = 70,
+        centerX: Float? = null,
+        centerY: Float? = null
+    ): Boolean {
+        if (fingers !in 2..10) return false
+        val (w, h) = screen()
+        val cx = centerX ?: (w / 2f)
+        val cy = centerY ?: (h / 2f)
+        // Lanes spread across the screen so simultaneous fingers never overlap.
+        val spread = w * 0.60f
+        val offsets = listOf(
+            -0.50f, -0.30f, -0.10f, 0.10f, 0.30f, 0.50f,
+            -0.40f, -0.20f, 0.00f, 0.20f
+        )
+        return if (mode.lowercase() == "sequence" || mode == "একটার পর একটা") {
+            var ok = true
+            for (i in 0 until fingers) {
+                val x = (cx + spread * offsets[i % offsets.size])
+                    .coerceIn(4f, w - 4f)
+                ok = tap(x, cy, holdMs) && ok
+                Thread.sleep(120)
+            }
+            ok
+        } else {
+            val strokes = (0 until fingers).map { i ->
+                val x = (cx + spread * offsets[i % offsets.size])
+                    .coerceIn(4f, w - 4f)
+                Stroke(Vec(x, cy), listOf(), 0, holdMs.coerceAtLeast(1))
+            }
+            dispatch(strokes)
+        }
+    }
+
+    /**
+     * Proportional pinch-zoom to roughly [percent]% of the current view:
+     * 50 = অর্ধেক জুম আউট, 200 = দ্বিগুণ জুম ইন, 100 = কোনো পরিবর্তন নয়.
+     *
+     * Honest limit: Android exposes no app's absolute zoom level, so this
+     * moves the two fingers apart/together in proportion to the percentage —
+     * it is not an exact zoom setting, and the app decides how much the view
+     * actually magnifies.
+     */
+    fun pinchZoom(percent: Int, centerX: Float? = null, centerY: Float? = null): Boolean {
+        val p = percent.coerceIn(10, 400)
+        if (p == 100) return true
+        val (w, h) = screen()
+        val cx = centerX ?: (w / 2f)
+        val cy = centerY ?: (h / 2f)
+        val (startGap, endGap) = if (p > 100) {
+            150f to (150f * p / 100f).coerceAtMost(900f)
+        } else {
+            420f to (420f * p / 100f).coerceAtLeast(60f)
+        }
+        val p1 = Stroke(Vec(cx - startGap, cy), listOf(Vec(cx - endGap, cy)), 0, 420)
+        val p2 = Stroke(Vec(cx + startGap, cy), listOf(Vec(cx + endGap, cy)), 0, 420)
+        return dispatch(listOf(p1, p2))
+    }
+
+    /** zoom_to-র জন্য একই পথ — নামটা মডেলের কাছে "ওই স্তরে যাও" বোঝায়। */
+    fun zoomTo(percent: Int, centerX: Float? = null, centerY: Float? = null): Boolean =
+        pinchZoom(percent, centerX, centerY)
+
     /** Swipe up from the very bottom = go home on gesture-nav phones. */
     fun gestureBack(): Boolean = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
 
@@ -430,6 +505,39 @@ class GestureEngine(private val service: AccessibilityService) {
     companion object {
         /** How long dispatch() waits for Android's completed/cancelled callback. */
         private const val GESTURE_TIMEOUT_MS = 3000L
+
+        /**
+         * Parses a zoom amount from Bangla/English words or a number:
+         * "অর্ধেক জুম আউট" → 50, "দ্বিগুণ" → 200, "তিনগুণ" → 300,
+         * "150%" / "১৫০%" → 150. Returns null when the amount is vague
+         * ("একটু জুম করো") — the caller then falls back to a direction default.
+         */
+        fun parseZoomPercent(raw: String): Int? {
+            val t = raw.trim().lowercase()
+            if (t.isEmpty()) return null
+            val ascii = t.map { c ->
+                when (c) {
+                    '০' -> '0'; '১' -> '1'; '২' -> '2'; '৩' -> '3'; '৪' -> '4'
+                    '৫' -> '5'; '৬' -> '6'; '৭' -> '7'; '৮' -> '8'; '৯' -> '9'
+                    else -> c
+                }
+            }.joinToString("")
+            Regex("(\\d+(?:\\.\\d+)?)\\s*%").find(ascii)?.let {
+                return it.groupValues[1].toDoubleOrNull()?.toInt()?.coerceIn(10, 400)
+            }
+            // Words first: "3x" must mean triple (300), not 3%.
+            return when {
+                t.contains("অর্ধেক") || t.contains("আধা") || t.contains("half") -> 50
+                t.contains("তিনগুণ") || t.contains("তিন গুণ") || t.contains("triple") ||
+                    t.contains("3x") || t.contains("৩x") -> 300
+                t.contains("চারগুণ") || t.contains("চার গুণ") || t.contains("4x") ||
+                    t.contains("৪x") -> 400
+                t.contains("দ্বিগুণ") || t.contains("দুই গুণ") || t.contains("দুগুণ") ||
+                    t.contains("double") || t.contains("2x") || t.contains("২x") -> 200
+                else -> Regex("(\\d+(?:\\.\\d+)?)").find(ascii)
+                    ?.groupValues?.get(1)?.toDoubleOrNull()?.toInt()?.coerceIn(10, 400)
+            }
+        }
 
         /**
          * Gesture callbacks run here, not on the main looper — otherwise a

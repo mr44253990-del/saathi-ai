@@ -69,7 +69,27 @@ class VideoLab(private val context: Context) {
         } finally {
             runCatching { mmr.release() }
         }
+        sb.appendLine(mu.audioTrackInfo(path))
         return "সফল: ভিডিও তথ্য\n$sb"
+    }
+
+    /**
+     * v5: ভিডিওর অডিও ট্র্যাক আলাদা করে বোঝার পথ। ফ্রেম-ভিত্তিক বিশ্লেষণ
+     * শব্দ শুনতে পারে না — তাই এই মেথড সত্যিটা বলে: অডিও আছে কি না,
+     * থাকলে কী করতে হবে (অডিও আলাদা করে চালিয়ে Live সেশনে শোনানো, বা
+     * অডিও ফাইল আলাদা করে পাঠানো)। মডেলকে "শুনেছি" বলে মিথ্যা দাবি নয়।
+     */
+    fun audioTrack(path: String): String {
+        val f = File(path)
+        if (!f.exists()) return "ব্যর্থ: ভিডিও ফাইল পাওয়া যায়নি — $path"
+        val info = mu.audioTrackInfo(path)
+        return if (info.startsWith("অডিও ট্র্যাক আছে")) {
+            "সফল: $info\n" +
+                "শব্দের বর্ণনা চাইলে ভিডিওটি চালিয়ে Live-এ শোনাও (মাইক দিয়ে), " +
+                "অথবা অডিও আলাদা করে বের করে AudioLab-এ পাঠাও — ফ্রেম দেখে শব্দ বোঝা যায় না।"
+        } else {
+            "আংশিক: $info"
+        }
     }
 
     // --------------------------------------------------------------- summarize
@@ -82,7 +102,7 @@ class VideoLab(private val context: Context) {
         return if (f.length() <= MAX_INLINE_BYTES) {
             inlineAsk(f, "এই ভিডিওতে কী ঘটছে সংক্ষেপে বলো: শুরু, মাঝ, শেষ। " +
                 "কোনো লেখা/টেক্সট দেখালে সেটাও উল্লেখ করো। অনিশ্চিত হলে বলো।")
-                ?.let { "সফল: ভিডিও সামারি (পুরো ফাইল মডেলকে পাঠানো হয়েছে)\n$it" }
+                ?.let { "সফল: ভিডিও সামারি (পুরো ফাইল মডেলকে পাঠানো হয়েছে)\n$it\n${mu.audioTrackInfo(path)}" }
                 ?: framesAsk(path, "summarize")
         } else {
             framesAsk(path, "summarize")
@@ -90,10 +110,14 @@ class VideoLab(private val context: Context) {
     }
 
     private fun framesAsk(path: String, mode: String): String {
-        val frames = mu.videoFrames(path, FRAME_COUNT, 640)
+        // v5: ফ্রেম 6 → 10টি, প্রতিটার আসল টাইমস্ট্যাম্পসহ (videoFramesAt)।
+        // বেশি ফ্রেম = দৃশ্যের বদল কম মিস হয়; 10টি JPEG (~640px) এখনো এক
+        // generateContent কলের সীমার ভেতরে থাকে।
+        val frames = mu.videoFramesAt(path, FRAME_COUNT, 640)
         if (frames.isEmpty()) {
             return "ব্যর্থ: ভিডিওর কোনো ফ্রেম ডিকোড করা যায়নি — ফাইলটি সম্ভবত নষ্ট বা অসমর্থিত ফরম্যাট"
         }
+        val audioNote = mu.audioTrackInfo(path)
         val prompt = when (mode) {
             "scenes" -> "প্রতিটি ফ্রেমের সময় দেখানো আছে। কোন সময়গুলোতে দৃশ্য/বিষয় বদলেছে তা আলাদা করে বলো।"
             "subtitles" -> "ফ্রেমে যেসব লেখা/সাবটাইটেল দেখা যাচ্ছে সেগুলো সময় অনুযায়ী লিখে দাও। " +
@@ -103,11 +127,12 @@ class VideoLab(private val context: Context) {
         }
         val body = JSONObject().apply {
             val parts = JSONArray().put(JSONObject().put("text", prompt))
-            // videoFrames hands back encoded JPEG bytes, not bitmaps
-            frames.forEachIndexed { i, jpeg ->
-                parts.put(JSONObject().put("text", "ফ্রেম ${i + 1} — ${stampMs(i, frames.size, path)}"))
+            parts.put(JSONObject().put("text", "অডিও প্রসঙ্গ: $audioNote — ফ্রেম থেকে শব্দ বোঝা যায় না, তাই শব্দ নিয়ে অনুমান করো না।"))
+            // videoFramesAt আসল টাইমস্ট্যাম্পসহ ফ্রেম দেয় — আন্দাজে সময় নয়।
+            frames.forEachIndexed { i, frame ->
+                parts.put(JSONObject().put("text", "ফ্রেম ${i + 1} — ${stampMs(frame.atMs)}"))
                 parts.put(JSONObject().put("inlineData", JSONObject()
-                    .put("mimeType", "image/jpeg").put("data", mu.toBase64(jpeg))))
+                    .put("mimeType", "image/jpeg").put("data", mu.toBase64(frame.jpeg))))
             }
             put("contents", JSONArray().put(JSONObject().put("parts", parts)))
         }
@@ -116,11 +141,8 @@ class VideoLab(private val context: Context) {
             ?: "ব্যর্থ: ভিডিও বিশ্লেষণ করা যায়নি"
     }
 
-    private fun stampMs(index: Int, total: Int, path: String): String {
-        val dur = durationMs(path)
-        val at = if (dur > 0 && total > 1) dur * index / (total - 1) else 0L
-        return if (dur > 0) String.format(Locale.US, "%.1f s", at / 1000.0) else "অজানা সময়"
-    }
+    private fun stampMs(atMs: Long): String =
+        String.format(Locale.US, "%.1f s", atMs / 1000.0)
 
     private fun inlineAsk(f: File, prompt: String): String? {
         val mime = when (f.extension.lowercase()) {
@@ -384,7 +406,8 @@ class VideoLab(private val context: Context) {
         appendLine("• info: দৈর্ঘ্য/রেজল্যুশন/ফ্রেমরেট/ঘূর্ণন (অফলাইন)")
         appendLine("• scenes: দৃশ্য-পরিবর্তনের সময় (অফলাইন, হিস্টোগ্রাম)")
         appendLine("• posterFrame: একটি ফ্রেম ছবি হিসেবে (অফলাইন)")
-        appendLine("• summarize: ভিডিওতে কী হচ্ছে (মডেল; বড় ফাইলে নমুনা ফ্রেম)")
+        appendLine("• summarize: ভিডিওতে কী হচ্ছে (মডেল; বড় ফাইলে 10টি টাইমস্ট্যাম্পসহ নমুনা ফ্রেম)")
+        appendLine("• audioTrack: ভিডিওর অডিও ট্র্যাক আছে কি না + শব্দ বোঝার সত্যি পথ (ফ্রেম থেকে শব্দ বোঝা যায় না)")
         appendLine("• subtitles: দৃশ্যমান লেখা → .srt (মডেল)")
         appendLine("• trimHint: কাটার ffmpeg কমান্ড (এডিট অন-ডিভাইসে সম্ভব নয় — সত্যিটাই বলে)")
         append("API কী: ${if (prefs.isConfigured) "আছে" else "নেই"}")
@@ -393,7 +416,7 @@ class VideoLab(private val context: Context) {
     companion object {
         private const val MAX_INLINE_BYTES = 18L * 1024 * 1024
         private const val SAMPLE_STEPS = 28
-        private const val FRAME_COUNT = 6
+        private const val FRAME_COUNT = 10
         val MODELS = listOf("gemini-2.5-flash", "gemini-3-pro", "gemini-2.5-pro")
     }
 }

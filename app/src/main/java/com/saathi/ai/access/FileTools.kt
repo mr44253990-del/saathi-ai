@@ -104,32 +104,77 @@ class FileTools(private val context: Context) {
 
     // ---------------------------------------------------------------- operations inside the sandbox
 
+    /**
+     * v5: কপি যাচাই — গন্তব্যে ফাইল আছে কি না, আকার মিলছে কি না। মিললে
+     * তবেই "কপি হয়েছে"; না মিললে গন্তব্যের অসম্পূর্ণ ফাইল মুছে সত্যি
+     * কারণসহ ব্যর্থতা। আগের কোড copyTo() সফল হলেই সফল ধরত, আকার/অস্তিত্ব
+     * যাচাই করত না।
+     */
+    private fun verifyCopy(src: File, out: File): String? {
+        if (!out.exists() || !out.isFile) return "গন্তব্যে ফাইল তৈরি হয়নি"
+        if (out.length() != src.length()) {
+            runCatching { out.delete() }
+            return "কপি অসম্পূর্ণ হয়েছে (আকার মিলছে না: ${humanSize(out.length())} বনাম ${humanSize(src.length())})"
+        }
+        return null
+    }
+
+    private fun copyFailureReason(t: Throwable): String = when (t) {
+        is SecurityException -> "অনুমতি নেই — অ্যান্ড্রয়েড এই ফোল্ডারে লেখা বন্ধ রেখেছে"
+        is java.io.IOException -> "লেখা/পড়া যায়নি (${t.message ?: "জায়গা বা ফাইল সমস্যা"})"
+        else -> "অজানা ত্রুটি (${t.javaClass.simpleName})"
+    }
+
     fun copy(sourcePath: String, targetDirHint: String?): String {
         val src = File(sourcePath)
         if (!src.exists()) return "ফাইল পাওয়া যায়নি: $sourcePath"
+        if (!src.isFile) return "এটা ফাইল নয়, ফোল্ডার: $sourcePath"
         val targetDir = resolveDir(targetDirHint) ?: return "গন্তব্য ফোল্ডার পাওয়া যায়নি"
         return try {
             val out = File(targetDir, src.name)
+            if (out.canonicalPath == src.canonicalPath) {
+                return "ফাইলটি ইতিমধ্যেই ওখানেই আছে → ${out.absolutePath}"
+            }
             src.copyTo(out, overwrite = true)
-            "কপি হয়েছে → ${out.absolutePath}"
+            verifyCopy(src, out)?.let { return it }
+            "কপি হয়েছে → ${out.absolutePath} (${humanSize(out.length())})"
         } catch (t: Throwable) {
-            "কপি করা গেল না (${t.javaClass.simpleName}) — অ্যান্ড্রয়েড এই ফোল্ডারে সরাসরি লেখা বন্ধ রাখে, Files অ্যাপ দিয়ে করছি"
+            "কপি করা গেল না — ${copyFailureReason(t)}"
         }
     }
 
     fun move(sourcePath: String, targetDirHint: String?): String {
         val src = File(sourcePath)
         if (!src.exists()) return "ফাইল পাওয়া যায়নি"
+        if (!src.isFile) return "এটা ফাইল নয়, ফোল্ডার: $sourcePath"
         val targetDir = resolveDir(targetDirHint) ?: return "গন্তব্য ফোল্ডার পাওয়া যায়নি"
         return try {
             val out = File(targetDir, src.name)
-            if (src.renameTo(out)) "সরানো হয়েছে → ${out.absolutePath}"
-            else src.copyTo(out, overwrite = true).let {
-                src.delete()
-                "সরানো হয়েছে → ${out.absolutePath}"
+            if (out.canonicalPath == src.canonicalPath) {
+                return "ফাইলটি ইতিমধ্যেই ওখানেই আছে → ${out.absolutePath}"
             }
+            // v5: renameTo() সফল হলেও যাচাই করো — গন্তব্যে ফাইল আছে কি না,
+            // সোর্স আর নেই কি না। rename ব্যর্থ হলে copy+delete পথে যাও,
+            // সেখানেও প্রতিটা ধাপ যাচাই করো।
+            if (src.renameTo(out)) {
+                if (out.exists() && !src.exists()) {
+                    return "সরানো হয়েছে → ${out.absolutePath} (${humanSize(out.length())})"
+                }
+                return "সরানো অনিশ্চিত — গন্তব্যে ফাইল ${if (out.exists()) "আছে" else "নেই"}, " +
+                    "মূল ফাইল ${if (src.exists()) "এখনো আছে" else "নেই"}। নিজে যাচাই করে নাও।"
+            }
+            src.copyTo(out, overwrite = true)
+            verifyCopy(src, out)?.let { return it }
+            if (!src.delete()) {
+                return "আংশিক: কপি হয়েছে → ${out.absolutePath}, কিন্তু মূল ফাইল মোছা যায়নি — " +
+                    "এখন দুই জায়গাতেই ফাইল আছে, মূলটা হাতে মুছে নাও"
+            }
+            if (src.exists()) {
+                return "আংশিক: কপি হয়েছে → ${out.absolutePath}, কিন্তু মূল ফাইল এখনো আছে"
+            }
+            "সরানো হয়েছে → ${out.absolutePath} (${humanSize(out.length())})"
         } catch (t: Throwable) {
-            "সরানো গেল না"
+            "সরানো গেল না — ${copyFailureReason(t)}"
         }
     }
 

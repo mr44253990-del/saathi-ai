@@ -67,6 +67,27 @@ class LiveSessionService : Service(), LiveClient.Listener {
     private val handler = Handler(Looper.getMainLooper())
     private var reconnectRunnable: Runnable? = null
 
+    /**
+     * v5 রিকানেক্ট মেশিন (অসীম লুপের ফিক্স)।
+     *
+     * v4-এর সমস্যা: [scheduleReconnect]-এ কোনো সীমা ছিল না — onClosed/
+     * onGoAway এলেই আবার connect, delay শুধু 900ms + চেষ্টা×700ms রৈখিক।
+     * setup প্রত্যাখ্যাত হলে (ভুল VAD enum — LiveClient দেখো) বা resume
+     * handle মেয়াদোত্তীর্ণ হলে একই setup/handle দিয়ে চিরকাল চেষ্টা চলত।
+     * এখন: exponential backoff 1s→2s→4s→8s→16s (সর্বোচ্চ 30s), সর্বোচ্চ
+     * 5 বার, তারপর থামা + বাংলায় কারণ। [reconnectPending] একই ড্রপে
+     * error+close দুটো callback থেকে দুবার গোনা আটকায়।
+     * [sessionEstablished] বলে এই চেষ্টায় setupComplete পৌঁছেছিল কি না —
+     * না পৌঁছালে resume handle বাসি ধরে ফেলে দেওয়া হয়, পৌঁছালে রাখা হয়।
+     */
+    private var reconnectPending = false
+    private var sessionEstablished = false
+    private var connectUsedResume = false
+    private var lastFailureReason: String? = null
+
+    /** মাইক লেভেল throttle (v5 টাস্ক ১১): Hub-এ 100ms-এর বেশি ঘন ঘন নয়। */
+    private var lastLevelHubAt = 0L
+
     @Volatile
     private var ending = false
 
@@ -101,6 +122,12 @@ class LiveSessionService : Service(), LiveClient.Listener {
         mic = MicStream(
             onChunk = { chunk -> client?.sendAudio(chunk) },
             onLevel = { level ->
+                // v5 টাস্ক ১১ — দ্বিতীয় স্তরের throttle: MicStream নিজেই
+                // 120ms-এ throttle করে; এখানে Hub update-ও 100ms-এর বেশি
+                // ঘন ঘন হবে না, যাতে প্রতি অডিও chunk-এ recompose না হয়।
+                val now = System.currentTimeMillis()
+                if (now - lastLevelHubAt < LEVEL_HUB_THROTTLE_MS && level > 0f) return@MicStream
+                lastLevelHubAt = now
                 SessionHub.update { st ->
                     if (st.phase == Phase.LISTENING) st.copy(level = level)
                     else st.copy(level = level * 0.6f)
@@ -108,7 +135,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
             }
         )
 
-        connect()
+        connectFresh()
         startWatcher()
     }
 
@@ -122,6 +149,12 @@ class LiveSessionService : Service(), LiveClient.Listener {
         SessionHub.update { it.copy(phase = Phase.CONNECTING, error = null, model = prefs.model) }
         updateNotification(getString(R.string.status_connecting))
 
+        // এই চেষ্টাটা resume দিয়ে হচ্ছে কি না মনে রাখো — setupComplete না
+        // পৌঁছালে handle-টা বাসি/ভুল ধরে ফেলে দিতে হবে (নইলে একই handle
+        // দিয়ে বারবার ব্যর্থ চেষ্টা চলবে)।
+        connectUsedResume = resumeHandle != null
+        sessionEstablished = false
+
         val cfg = LiveClient.Config(
             apiKey = apiKey,
             model = prefs.model,
@@ -134,6 +167,20 @@ class LiveSessionService : Service(), LiveClient.Listener {
 
         client?.close()
         client = LiveClient(this).also { it.connect(cfg) }
+    }
+
+    /**
+     * নতুন এপিসোডের connect — ব্যবহারকারী/সিস্টেমের নতুন উদ্যোগ (প্রথম চালু,
+     * পার্ক থেকে ফেরা, Settings থেকে reconnect)। রিকানেক্ট কাউন্টার শূন্য
+     * থেকে শুরু হয়। নির্ধারিত রিকানেক্ট runnable এটা ডাকে না — সেটা
+     * সরাসরি [connect] ডাকে, নইলে কাউন্টার প্রতিবার মুছে যেত।
+     */
+    private fun connectFresh() {
+        reconnectAttempts = 0
+        reconnectPending = false
+        lastFailureReason = null
+        SessionHub.update { it.copy(reconnectAttempt = 0) }
+        connect()
     }
 
     private fun startWatcher() {
@@ -155,6 +202,9 @@ class LiveSessionService : Service(), LiveClient.Listener {
 
     override fun onSetupComplete() {
         reconnectAttempts = 0
+        reconnectPending = false
+        sessionEstablished = true
+        lastFailureReason = null
         parked = false
         // নতুন সেশনে নতুন LiveClient, generation আবার 0 থেকে শুরু হয় —
         // পুরনো generation-এর মান রাখলে নতুন সেশনের সব অডিও বাসি বলে ফেলা যেত।
@@ -162,7 +212,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
         lastVoiceAt = System.currentTimeMillis()
         gate?.stop()
         gate = null
-        SessionHub.update { it.copy(phase = Phase.LISTENING, error = null, micOn = wantMic) }
+        SessionHub.update { it.copy(phase = Phase.LISTENING, error = null, micOn = wantMic, reconnectAttempt = 0) }
         updateNotification(getString(R.string.status_listening))
         syncMic()
         if (prefs.autoReconnectVoice && prefs.idleParkSeconds > 0) {
@@ -244,13 +294,39 @@ class LiveSessionService : Service(), LiveClient.Listener {
     }
 
     override fun onGoAway() {
-        // The server is about to drop the socket; reconnect with the resume handle.
-        scheduleReconnect(delayMs = 300)
+        // সার্ভার সকেট ছাড়তে চলেছে (~10 মিনিটের সীমা) — resume handle দিয়ে
+        // সীমাবদ্ধ backoff-এ আবার জোড়া লাগাও। handle এখানে ফেলা হয় না:
+        // সেশন তৈরি হয়েছিল, তাই handle বৈধ।
+        scheduleReconnect("সার্ভার সংযোগ ছাড়ছে")
     }
 
     override fun onError(message: String) {
+        // চলতি সেশনের সাময়িক ত্রুটি (যেমন ভাঙা ফ্রেম) — সেশন এখনো বেঁচে
+        // থাকতে পারে, তাই এখানে রিকানেক্ট নয়; শুধু দেখাও। setup-আগের
+        // ত্রুটি onSetupFailed-এ যায়, সকেট-ড্রপ onTransportFailure-এ।
         SessionHub.update { it.copy(phase = Phase.ERROR, error = message) }
         updateNotification(getString(R.string.status_error))
+    }
+
+    /**
+     * Setup-আগের ব্যর্থতা: সার্ভার setup প্রত্যাখ্যান করেছে বা সকেট
+     * setupComplete-এর আগেই ভেঙেছে। এই চেষ্টা resume দিয়ে হয়ে থাকলে
+     * handle বাসি — ফেলে দাও, পরের চেষ্টা নতুন সেশন হবে। তারপর সীমাবদ্ধ
+     * backoff।
+     */
+    override fun onSetupFailed(message: String) {
+        lastFailureReason = message
+        dropStaleResumeHandleIfNeverEstablished()
+        scheduleReconnect("সেটআপ হয়নি")
+    }
+
+    /**
+     * চলতি সেশন ভেঙেছে (নেটওয়ার্ক ড্রপ) — resume handle বৈধ, তাই রেখেই
+     * সীমাবদ্ধ backoff-এ আবার জোড়া লাগাও।
+     */
+    override fun onTransportFailure(message: String) {
+        lastFailureReason = message
+        scheduleReconnect("সংযোগ ছিন্ন হয়েছে")
     }
 
     override fun onClosed(code: Int, reason: String) {
@@ -260,24 +336,89 @@ class LiveSessionService : Service(), LiveClient.Listener {
             stopSelf()
             return
         }
-        // ~10 minute connection limit or a network blip: resume transparently.
-        scheduleReconnect(delayMs = 900L + reconnectAttempts * 700L)
+        // setupComplete না পৌঁছে বন্ধ হলে (প্রত্যাখ্যাত setup/বাসি handle)
+        // handle ফেলে দাও — নইলে একই handle দিয়ে বারবার ব্যর্থ হবে।
+        // তৈরি সেশন বন্ধ হলে handle রেখে resume করো।
+        dropStaleResumeHandleIfNeverEstablished()
+        lastFailureReason = if (reason.isNotBlank()) reason else "সংযোগ বন্ধ (কোড $code)"
+        // ~10 minute connection limit বা নেটওয়ার্ক ব্লিপ: সীমাবদ্ধ backoff-এ resume।
+        scheduleReconnect(lastFailureReason)
     }
 
-    private fun scheduleReconnect(delayMs: Long) {
-        if (ending) return
+    private fun dropStaleResumeHandleIfNeverEstablished() {
+        if (!sessionEstablished && connectUsedResume) {
+            resumeHandle = null
+            connectUsedResume = false
+        }
+    }
+
+    /** 1s → 2s → 4s → 8s → 16s; সর্বোচ্চ 30s। চেষ্টা নম্বর 1 থেকে শুরু। */
+    private fun backoffDelayMs(attempt: Int): Long {
+        val shift = (attempt - 1).coerceIn(0, 5)
+        return minOf(1_000L shl shift, MAX_BACKOFF_MS)
+    }
+
+    private fun scheduleReconnect(reason: String?) {
+        if (ending || parked) return
+        if (reason != null) lastFailureReason = reason
+        // একই ড্রপে onSetupFailed/onClosed/onGoAway একসঙ্গে আসতে পারে —
+        // ইতিমধ্যে নির্ধারিত থাকলে দ্বিতীয়বার গোনা হবে না।
+        if (reconnectPending) return
+        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+            giveUpReconnecting()
+            return
+        }
         reconnectAttempts++
-        SessionHub.update { it.copy(phase = Phase.RECONNECTING) }
-        updateNotification(getString(R.string.status_reconnecting))
+        reconnectPending = true
+        val delayMs = backoffDelayMs(reconnectAttempts)
+        val counter = "আবার যুক্ত হচ্ছি (${bn(reconnectAttempts)}/${bn(MAX_RECONNECT_ATTEMPTS)})"
+        SessionHub.update {
+            it.copy(
+                phase = Phase.RECONNECTING,
+                reconnectAttempt = reconnectAttempts,
+                reconnectMax = MAX_RECONNECT_ATTEMPTS,
+                bubbleMsg = counter
+            )
+        }
+        updateNotification(counter)
         reconnectRunnable?.let { handler.removeCallbacks(it) }
         val r = Runnable {
-            if (!ending) {
+            reconnectPending = false
+            if (!ending && !parked) {
                 SessionHub.update { it.copy(phase = Phase.CONNECTING) }
                 connect()
             }
         }
         reconnectRunnable = r
         handler.postDelayed(r, delayMs)
+    }
+
+    /**
+     * 5 বার চেষ্টার পর থামো — আর অসীম লুপ নয়। ব্যবহারকারীকে বাংলায়
+     * সত্যি কারণ জানাও; নতুন চেষ্টা শুধু ব্যবহারকারীর উদ্যোগে
+     * (Settings → reconnect / সার্ভিস আবার চালু)।
+     */
+    private fun giveUpReconnecting() {
+        reconnectPending = false
+        val reason = "৫ বার চেষ্টা করেও যুক্ত হওয়া গেল না — নেট বা API কী চেক করো"
+        SessionHub.update {
+            it.copy(
+                phase = Phase.ERROR,
+                error = reason,
+                reconnectAttempt = MAX_RECONNECT_ATTEMPTS,
+                reconnectMax = MAX_RECONNECT_ATTEMPTS,
+                bubbleMsg = reason
+            )
+        }
+        updateNotification(getString(R.string.status_error))
+    }
+
+    /** সংখ্যাকে বাংলা অঙ্কে — নোটিফিকেশন/বাবল বার্তার জন্য। */
+    private fun bn(n: Int): String {
+        val digits = "০১২৩৪৫৬৭৮৯"
+        return n.toString().map { c ->
+            if (c in '0'..'9') digits[c - '0'] else c
+        }.joinToString("")
     }
 
     private fun fail(message: String) {
@@ -332,7 +473,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
         handler.removeCallbacks(idleCheck)
         SessionHub.update { it.copy(phase = Phase.CONNECTING, error = null) }
         updateNotification(getString(R.string.status_reconnecting))
-        connect()
+        connectFresh()
         handler.postDelayed(idleCheck, 8000)
     }
 
@@ -346,6 +487,9 @@ class LiveSessionService : Service(), LiveClient.Listener {
     fun reconnect() {
         if (ending) return
         reconnectAttempts = 0
+        reconnectPending = false
+        lastFailureReason = null
+        SessionHub.update { it.copy(reconnectAttempt = 0) }
         reconnectRunnable?.let { handler.removeCallbacks(it) }
         handler.removeCallbacks(idleCheck)
         gate?.stop()
@@ -357,7 +501,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
         client = null
         resumeHandle = null
         lastVoiceAt = System.currentTimeMillis()
-        connect()
+        connectFresh()
     }
 
     /** Called from Settings: toggling the option re-arms or disarms parking. */
@@ -376,7 +520,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
             gate = null
             if (parked) {
                 parked = false
-                connect()
+                connectFresh()
             }
         }
     }
@@ -433,6 +577,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
 
     private fun teardown() {
         reconnectRunnable?.let { handler.removeCallbacks(it) }
+        reconnectPending = false
         handler.removeCallbacks(idleCheck)
         handler.removeCallbacksAndMessages(null)
         gate?.stop()
@@ -582,7 +727,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_END -> endSession()
-            ACTION_START -> if (client == null) connect()
+            ACTION_START -> if (client == null) connectFresh()
             ACTION_MIC_OFF -> setMicEnabled(false)
             ACTION_MIC_ON -> setMicEnabled(true)
             ACTION_SCREEN_STOP -> stopScreenShare()
@@ -595,7 +740,7 @@ class LiveSessionService : Service(), LiveClient.Listener {
             ACTION_TEXT -> sendText(intent.getStringExtra(EXTRA_TEXT).orEmpty())
             // A bare start — digital assistant long-press, hotword, bubble tap,
             // Quick Settings tile — carries no action, and it MUST connect by itself.
-            null -> if (client == null) connect()
+            null -> if (client == null) connectFresh()
         }
         return START_STICKY
     }
@@ -609,6 +754,12 @@ class LiveSessionService : Service(), LiveClient.Listener {
         private const val CHANNEL_ID = "saathi_session"
         private const val NOTIF_ID = 4242
         private const val MAX_TRANSCRIPT_CHARS = 1_400
+        /** রিকানেক্ট সর্বোচ্চ 5 বার — তারপর থামো, অসীম লুপ নয়। */
+        private const val MAX_RECONNECT_ATTEMPTS = 5
+        /** Backoff-এর সর্বোচ্চ বিরতি 30s (1s→2s→4s→8s→16s)। */
+        private const val MAX_BACKOFF_MS = 30_000L
+        /** মাইক লেভেল Hub-এ পাঠানোর সর্বনিম্ন বিরতি (v5 টাস্ক ১১)। */
+        private const val LEVEL_HUB_THROTTLE_MS = 100L
 
         const val ACTION_START = "com.saathi.ai.START"
         const val ACTION_END = "com.saathi.ai.END"
