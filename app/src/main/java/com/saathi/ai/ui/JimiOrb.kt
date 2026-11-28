@@ -75,10 +75,10 @@ fun JimiOrb(
         spinAnim.snapTo(0f)
         spinBackAnim.snapTo(0f)
         waveAnim.snapTo(0f)
-        kotlinx.coroutines.launch {
+        launch {
             spinAnim.animateTo(360f, infiniteRepeatable(tween(16000, easing = LinearEasing)))
         }
-        kotlinx.coroutines.launch {
+        launch {
             spinBackAnim.animateTo(-360f, infiniteRepeatable(tween(24000, easing = LinearEasing)))
         }
         waveAnim.animateTo(6.2831f, infiniteRepeatable(tween(6000, easing = LinearEasing)))
