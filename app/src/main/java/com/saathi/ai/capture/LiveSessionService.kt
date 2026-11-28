@@ -156,6 +156,9 @@ class LiveSessionService : Service(), LiveClient.Listener {
     override fun onSetupComplete() {
         reconnectAttempts = 0
         parked = false
+        // নতুন সেশনে নতুন LiveClient, generation আবার 0 থেকে শুরু হয় —
+        // পুরনো generation-এর মান রাখলে নতুন সেশনের সব অডিও বাসি বলে ফেলা যেত।
+        acceptedAudioGeneration = -1
         lastVoiceAt = System.currentTimeMillis()
         gate?.stop()
         gate = null
@@ -175,6 +178,20 @@ class LiveSessionService : Service(), LiveClient.Listener {
         SessionHub.update { st ->
             if (st.phase != Phase.SPEAKING) st.copy(phase = Phase.SPEAKING) else st
         }
+    }
+
+    /**
+     * Generation-stamped audio: বাসি generation-এর chunk এলে ফেলে দাও।
+     * আসল suppression LiveClient-ই করে (interrupted turn-এর অডিও পাঠায় না);
+     * এখানে শুধু ordering guard — নতুন generation-এর chunk গৃহীত হওয়ার পর
+     * পুরনো generation-এর chunk আর queue-তে ঢুকতে পারবে না।
+     */
+    private var acceptedAudioGeneration = -1
+
+    override fun onAudio(pcm: ByteArray, generation: Int) {
+        if (generation < acceptedAudioGeneration) return // stale chunk — drop
+        acceptedAudioGeneration = generation
+        onAudio(pcm)
     }
 
     override fun onInputTranscript(text: String) {
@@ -317,6 +334,30 @@ class LiveSessionService : Service(), LiveClient.Listener {
         updateNotification(getString(R.string.status_reconnecting))
         connect()
         handler.postDelayed(idleCheck, 8000)
+    }
+
+    /**
+     * Settings থেকে ডাকা হয়: voice/model বদলালে চলতি সেশন বন্ধ করে
+     * prefs-এর নতুন মান দিয়ে আবার connect করে। Resume handle ইচ্ছে করেই
+     * ফেলা হয় — পুরনো সেশনের setup (পুরনো voice/model) resume করলে
+     * নতুন মান প্রযোজ্য হতো না। Park করা সেশন থাকলে gate থামিয়ে
+     * সরাসরি connect করা হয়।
+     */
+    fun reconnect() {
+        if (ending) return
+        reconnectAttempts = 0
+        reconnectRunnable?.let { handler.removeCallbacks(it) }
+        handler.removeCallbacks(idleCheck)
+        gate?.stop()
+        gate = null
+        parked = false
+        player?.flush()
+        mic?.stop()
+        client?.close()
+        client = null
+        resumeHandle = null
+        lastVoiceAt = System.currentTimeMillis()
+        connect()
     }
 
     /** Called from Settings: toggling the option re-arms or disarms parking. */

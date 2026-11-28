@@ -10,6 +10,13 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- Location (Wave-4): only when the user asks — current location, saved
+         places, navigation. Never uploaded, never tracked in the background.
+         FOREGROUND_SERVICE_LOCATION is deliberately NOT declared: no foreground
+         service reads location. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
     <!-- Camera + screen -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

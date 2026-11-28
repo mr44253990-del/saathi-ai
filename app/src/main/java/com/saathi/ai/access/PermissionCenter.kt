@@ -99,6 +99,12 @@ object PermissionCenter {
             "সেটিংস → অ্যাপ → Jimi → Permissions → Camera → Allow"
         )
         runtime(
+            "location", android.Manifest.permission.ACCESS_FINE_LOCATION, "লোকেশন",
+            "বর্তমান অবস্থান, সেভ করা জায়গা ও নেভিগেশন — শুধু তুমি চাইলে নেওয়া হয়, কোথাও পাঠানো হয় না",
+            Need.FEATURE,
+            "সেটিংস → অ্যাপ → Jimi → Permissions → Location → অ্যাপ ব্যবহারের সময় অনুমতি দাও"
+        )
+        runtime(
             "call", android.Manifest.permission.CALL_PHONE, "কল করা",
             "নির্দেশ দিলে কল করা", Need.FEATURE,
             "সেটিংস → অ্যাপ → Jimi → Permissions → Phone → Allow"
@@ -459,6 +465,7 @@ object PermissionCenter {
         "calllog" -> android.Manifest.permission.READ_CALL_LOG
         "images" -> android.Manifest.permission.READ_MEDIA_IMAGES
         "videos" -> android.Manifest.permission.READ_MEDIA_VIDEO
+        "location" -> android.Manifest.permission.ACCESS_FINE_LOCATION
         "storage" -> android.Manifest.permission.READ_EXTERNAL_STORAGE
         "activity" -> android.Manifest.permission.ACTIVITY_RECOGNITION
         else -> null
@@ -472,6 +479,8 @@ object PermissionCenter {
         val ids = mutableListOf(
             android.Manifest.permission.RECORD_AUDIO,
             android.Manifest.permission.CAMERA,
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION,
             android.Manifest.permission.CALL_PHONE,
             android.Manifest.permission.READ_CONTACTS,
             android.Manifest.permission.SEND_SMS,

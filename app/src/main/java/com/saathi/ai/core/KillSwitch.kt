@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import com.saathi.ai.bubble.BubbleService
 import com.saathi.ai.capture.LiveSessionService
+import com.saathi.ai.media.AudioPlaybackService
+import com.saathi.ai.task.TaskEngine
 import com.saathi.ai.task.TaskRunnerService
 
 /**
@@ -22,6 +24,20 @@ import com.saathi.ai.task.TaskRunnerService
 object KillSwitch {
 
     private val stoppers = LinkedHashMap<String, (Context) -> String>()
+
+    /**
+     * Built-in stoppers (অডিট §6): TaskEngine-এর চলমান run আর ব্যাকগ্রাউন্ড
+     * অডিও প্লেব্যাক — এই দুটো আগে stopAll()-এর বাইরে ছিল। AudioPlaybackService
+     * নিজেও play() হলে "audio" রেজিস্টার করে; এখানে রেজিস্টার করায় কিছু
+     * বাজার আগেও stopAll() চললে অডিও থামবে (তখন stop() শুধু "বাজছিল না"
+     * জানায়)। register() idempotent বলে দুবার রেজিস্টার হলেও একটাই থাকে।
+     * init ব্লকে রাখা হয়েছে যাতে KillSwitch প্রথম ছোঁয়ার সময়ই এই ব্রেকগুলো
+     * তৈরি থাকে — কোনো আলাদা অ্যাপ-স্টার্ট হুকের দরকার নেই।
+     */
+    init {
+        register("task-engine") { _ -> TaskEngine.cancelAll() }
+        register("audio") { ctx -> AudioPlaybackService.stop(ctx) }
+    }
 
     @Volatile var lastStopAt: Long = 0L
         private set

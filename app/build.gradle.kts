@@ -110,5 +110,9 @@ dependencies {
     // ---- v3: biometric lock (Jarvis parity) --------------------------------
     implementation("androidx.biometric:biometric:1.1.0")
 
+    // ---- Wave-4: location ---------------------------------------------------
+    // FusedLocationProviderClient for getCurrentLocation (GPS/network, one-shot).
+    implementation("com.google.android.gms:play-services-location:21.3.0")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

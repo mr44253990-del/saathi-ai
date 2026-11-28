@@ -52,6 +52,15 @@ object VisualCore {
         var lastText = ""
         var usedApi = false
 
+        // Goal-level sensitive gate (অডিট §6): askIfSensitive() এতদিন ডেড
+        // কোড ছিল — কেউ ডাকত না। এখন কোনো স্ক্রিনশট/অ্যাকশনের আগেই চলে:
+        // HIGH ঝুঁকির goal (পেমেন্ট/টাকা পাঠানো/মোছা…) হলে ব্যবহারকারীর
+        // অনুমোদন চাওয়া হয়; না পেলে/নিষিদ্ধ হলে রান এখানেই থামে।
+        val gate = askIfSensitive(context, goal)
+        if (gate != null && !gate.allowed) {
+            return "আটকে: ${gate.note}"
+        }
+
         onStep("স্ক্রিন দেখে কাজ শুরু করছি: ${goal.take(48)}")
 
         while (rounds < minOf(req.budgetSteps, MAX_ROUNDS_HARD) && ctx.alive(req)) {

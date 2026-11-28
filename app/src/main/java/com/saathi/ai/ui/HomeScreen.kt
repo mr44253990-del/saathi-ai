@@ -65,6 +65,10 @@ fun HomeScreen(
     accessibilityOn: Boolean,
     bubbleOn: Boolean,
     hotwordOn: Boolean,
+    orbIntensity: Float = 1f,
+    // Hoisted so MainActivity's single root BackHandler can close the text panel.
+    textOpen: Boolean = false,
+    onTextOpenChange: (Boolean) -> Unit = {},
     cameraPreviewView: PreviewView?,
     onStart: () -> Unit,
     onEnd: () -> Unit,
@@ -85,14 +89,13 @@ fun HomeScreen(
 ) {
     val p = jimi
     val theme = LocalJimi.current
-    var textOpen by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
 
     val running = state.phase != Phase.IDLE &&
         state.phase != Phase.ENDED &&
         state.phase != Phase.ERROR
 
-    SaathiBackground {
+    SaathiBackground(glow = true) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -136,7 +139,7 @@ fun HomeScreen(
                 Spacer(Modifier.width(6.dp))
                 CircleIcon(SaathiIcons.Add, "নতুন চ্যাট") { onNewChat() }
                 Spacer(Modifier.width(6.dp))
-                CircleIcon(SaathiIcons.Minimize, "মিনিমাইজ") { onMinimize() }
+                MinimizeCircleIcon { onMinimize() }
                 Spacer(Modifier.width(6.dp))
                 CircleIcon(SaathiIcons.Settings, "সেটিংস") { onOpenSettings() }
             }
@@ -156,6 +159,7 @@ fun HomeScreen(
                 JimiOrb(
                     phase = state.phase,
                     level = state.level,
+                    intensity = orbIntensity,
                     modifier = Modifier.size((306 * orbScale).dp)
                 )
 
@@ -325,10 +329,10 @@ fun HomeScreen(
                     textOpen = textOpen,
                     text = text,
                     onText = { text = it },
-                    onToggleText = { textOpen = !textOpen },
+                    onToggleText = { onTextOpenChange(!textOpen) },
                     onSend = {
                         if (text.isNotBlank()) {
-                            onSendText(text); text = ""; textOpen = false
+                            onSendText(text); text = ""; onTextOpenChange(false)
                         }
                     },
                     onMic = onToggleMic,
@@ -357,6 +361,37 @@ private fun CircleIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, la
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, label, tint = jimi.textPrimary.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
+    }
+}
+
+/**
+ * Minimize, made findable among the header's five icons: bigger (44dp) than the
+ * plain 38dp circles, filled with the assistant gradient instead of the flat
+ * translucent fill, and labelled "ছোট করো" underneath so it reads at a glance.
+ */
+@Composable
+private fun MinimizeCircleIcon(onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.linearGradient(listOf(jimi.primary, jimi.secondary))
+                )
+                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                .clickable { onClick() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                SaathiIcons.Minimize,
+                "মিনিমাইজ",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Text("ছোট করো", color = jimi.secondary, fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
     }
 }
 

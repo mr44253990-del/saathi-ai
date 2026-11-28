@@ -74,12 +74,21 @@ class JimiBubble(private val context: Context) {
     private lateinit var orb: OrbView
     private lateinit var panel: FrameLayout
     private lateinit var strip: LinearLayout
+    private lateinit var orbColumn: LinearLayout
+    private lateinit var minimizeBtn: View
+    private lateinit var minimizeLabel: TextView
 
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collector: Job? = null
     private var collapseJob: Job? = null
 
     private var expanded = false
+    /**
+     * Minimized = orb-only small dot. Unlike Dismiss ("বন্ধ") this does NOT stop
+     * the service or the session — a tap on the dot restores the full bubble.
+     */
+    private var minimized = false
+    val isMinimized: Boolean get() = minimized
     private val lineHeight by lazy { dp(19) }
     private val maxLines = 3
 
@@ -116,11 +125,46 @@ class JimiBubble(private val context: Context) {
             FrameLayout.LayoutParams(dp(196), lineHeight * maxLines + dp(14))
         )
 
+        // Minimize control under the orb: a 48dp chevron-down button with a small
+        // "ছোট করো" label. Tapping it shrinks the bubble to an orb-only dot
+        // (minimize); it never stops the service — that is Dismiss's job.
+        minimizeBtn = ChevronDownView(context).apply {
+            contentDescription = "ছোট করো"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x660A0D1C.toInt())
+                setStroke(dp(1), 0x33FFFFFF)
+            }
+            isClickable = true
+            setOnClickListener { minimize() }
+        }
+        minimizeLabel = TextView(context).apply {
+            text = "ছোট করো"
+            setTextColor(0xFFB9C4E8.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            gravity = Gravity.CENTER
+        }
+        orbColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        orbColumn.addView(orb, LinearLayout.LayoutParams(dp(50), dp(50)))
+        orbColumn.addView(minimizeBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+        orbColumn.addView(
+            minimizeLabel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        row.addView(orb, LinearLayout.LayoutParams(dp(50), dp(50)))
+        row.addView(orbColumn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
         row.addView(panel, LinearLayout.LayoutParams(dp(196), lineHeight * maxLines + dp(14)))
 
         val frame = FrameLayout(context).apply {
@@ -159,6 +203,7 @@ class JimiBubble(private val context: Context) {
     }
 
     fun hide() {
+        minimized = false
         collector?.cancel()
         collector = null
         collapseJob?.cancel()
@@ -222,7 +267,9 @@ class JimiBubble(private val context: Context) {
                         prefs.bubbleX = lp.x
                         prefs.bubbleY = lp.y
                     } else if (System.currentTimeMillis() - downAt < 400) {
-                        openApp()
+                        // A tap on the minimized dot restores the bubble;
+                        // a tap on the full bubble opens the app.
+                        if (minimized) restore() else openApp()
                     }
                     true
                 }
@@ -341,6 +388,34 @@ class JimiBubble(private val context: Context) {
         panel.animate().alpha(1f).setDuration(220).start()
     }
 
+    /**
+     * Shrink to an orb-only dot. The service and the session keep running —
+     * unlike Dismiss, nothing is stopped. A tap on the dot calls [restore].
+     */
+    private fun minimize() {
+        if (minimized || root == null) return
+        minimized = true
+        collapseJob?.cancel()
+        collapseJob = null
+        expanded = false
+        panel.animate().cancel()
+        panel.visibility = View.GONE
+        minimizeBtn.visibility = View.GONE
+        minimizeLabel.visibility = View.GONE
+        orb.layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+        orb.requestLayout()
+    }
+
+    /** Bring the full bubble (orb + panel + minimize control) back. */
+    private fun restore() {
+        if (!minimized || root == null) return
+        minimized = false
+        orb.layoutParams = LinearLayout.LayoutParams(dp(50), dp(50))
+        minimizeBtn.visibility = View.VISIBLE
+        minimizeLabel.visibility = View.VISIBLE
+        orb.requestLayout()
+    }
+
     private fun scheduleCollapse() {
         collapseJob?.cancel()
         collapseJob = scope.launch {
@@ -408,17 +483,46 @@ class JimiBubble(private val context: Context) {
         private var pulse = 0f
         private var animator: ValueAnimator? = null
 
+        // Gradient cache (P2): RadialGradient/SweepGradient are expensive to build,
+        // so they are built once per size/colour and reused every frame. Only the
+        // sweep rotation (a single reused Matrix) changes per frame. The gradients
+        // are keyed on the full radius r, not the pulsing core radius, so a pulse
+        // never forces a rebuild.
+        private var cachedGlow: RadialGradient? = null
+        private var cachedGlowCx = Float.NaN
+        private var cachedGlowCy = Float.NaN
+        private var cachedGlowR = Float.NaN
+        private var cachedGlowA = 0
+        private var cachedGlowB = 0
+        private var cachedSweep: SweepGradient? = null
+        private var cachedSweepCx = Float.NaN
+        private var cachedSweepCy = Float.NaN
+        private var cachedSweepA = 0
+        private var cachedSweepB = 0
+        private var cachedCore: RadialGradient? = null
+        private var cachedCoreCx = Float.NaN
+        private var cachedCoreCy = Float.NaN
+        private var cachedCoreR = Float.NaN
+        private var cachedCoreA = 0
+        private var cachedCoreB = 0
+        private val sweepMatrix = android.graphics.Matrix()
+
         fun setColors(a: Int, b: Int, accent: Int) {
             colorA = a
             colorB = b
             colorAccent = accent
+            // colours changed: drop the cached gradients so they rebuild once
+            cachedGlowA = -1
+            cachedSweepA = -1
+            cachedCoreA = -1
             invalidate()
         }
 
         fun start() {
             if (animator?.isRunning == true) return
             animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 2600
+                // IDLE starts slow (see restartPulse): no busy pulsing while waiting
+                duration = pulseDurationFor(phase)
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = LinearInterpolator()
                 addUpdateListener {
@@ -436,16 +540,19 @@ class JimiBubble(private val context: Context) {
             animator = null
         }
 
+        /** Pulse period per phase — IDLE/ENDED deliberately slow (5.2s). */
+        private fun pulseDurationFor(phase: Phase): Long = when (phase) {
+            Phase.LISTENING -> 1500
+            Phase.THINKING -> 900
+            Phase.SPEAKING -> 1100
+            Phase.CONNECTING, Phase.RECONNECTING -> 700
+            Phase.ERROR -> 2200
+            else -> 5200
+        }
+
         private fun restartPulse() {
             val a = animator ?: return
-            a.duration = when (phase) {
-                Phase.LISTENING -> 1500
-                Phase.THINKING -> 900
-                Phase.SPEAKING -> 1100
-                Phase.CONNECTING, Phase.RECONNECTING -> 700
-                Phase.ERROR -> 2200
-                else -> 3000
-            }
+            a.duration = pulseDurationFor(phase)
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -466,34 +573,62 @@ class JimiBubble(private val context: Context) {
             }
             val coreR = r * breathe
 
-            // outer glow
-            glowPaint.shader = RadialGradient(
-                cx, cy, r,
-                intArrayOf(withAlpha(colorA, 120), withAlpha(colorB, 40), Color.TRANSPARENT),
-                floatArrayOf(0.25f, 0.62f, 1f),
-                Shader.TileMode.CLAMP
-            )
+            // outer glow — cached gradient, rebuilt only when size/colour changes
+            if (cachedGlow == null || cachedGlowCx != cx || cachedGlowCy != cy ||
+                cachedGlowR != r || cachedGlowA != colorA || cachedGlowB != colorB
+            ) {
+                cachedGlow = RadialGradient(
+                    cx, cy, r,
+                    intArrayOf(withAlpha(colorA, 120), withAlpha(colorB, 40), Color.TRANSPARENT),
+                    floatArrayOf(0.25f, 0.62f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                cachedGlowCx = cx
+                cachedGlowCy = cy
+                cachedGlowR = r
+                cachedGlowA = colorA
+                cachedGlowB = colorB
+            }
+            glowPaint.shader = cachedGlow
             canvas.drawCircle(cx, cy, r, glowPaint)
 
-            // rotating sweep
-            val sweep = SweepGradient(
-                cx, cy,
-                intArrayOf(withAlpha(colorA, 0), colorA, colorB, withAlpha(colorB, 0)),
-                floatArrayOf(0f, 0.28f, 0.62f, 1f)
-            )
-            val m = android.graphics.Matrix()
-            m.postRotate(spin * (if (phase == Phase.THINKING) 2f else 1f), cx, cy)
-            sweep.setLocalMatrix(m)
-            sweepPaint.shader = sweep
+            // rotating sweep — cached gradient; only the reused matrix rotates
+            if (cachedSweep == null || cachedSweepCx != cx || cachedSweepCy != cy ||
+                cachedSweepA != colorA || cachedSweepB != colorB
+            ) {
+                cachedSweep = SweepGradient(
+                    cx, cy,
+                    intArrayOf(withAlpha(colorA, 0), colorA, colorB, withAlpha(colorB, 0)),
+                    floatArrayOf(0f, 0.28f, 0.62f, 1f)
+                )
+                cachedSweepCx = cx
+                cachedSweepCy = cy
+                cachedSweepA = colorA
+                cachedSweepB = colorB
+            }
+            sweepMatrix.reset()
+            sweepMatrix.postRotate(spin * (if (phase == Phase.THINKING) 2f else 1f), cx, cy)
+            cachedSweep?.setLocalMatrix(sweepMatrix)
+            sweepPaint.shader = cachedSweep
             canvas.drawCircle(cx, cy, coreR * 0.86f, sweepPaint)
 
-            // core
-            corePaint.shader = RadialGradient(
-                cx - coreR * 0.25f, cy - coreR * 0.3f, coreR,
-                intArrayOf(Color.WHITE, colorB, colorA),
-                floatArrayOf(0f, 0.45f, 1f),
-                Shader.TileMode.CLAMP
-            )
+            // core — cached gradient keyed on the full radius (not the pulsing one)
+            if (cachedCore == null || cachedCoreCx != cx - r * 0.25f || cachedCoreCy != cy - r * 0.3f ||
+                cachedCoreR != r || cachedCoreA != colorA || cachedCoreB != colorB
+            ) {
+                cachedCore = RadialGradient(
+                    cx - r * 0.25f, cy - r * 0.3f, r,
+                    intArrayOf(Color.WHITE, colorB, colorA),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                cachedCoreCx = cx - r * 0.25f
+                cachedCoreCy = cy - r * 0.3f
+                cachedCoreR = r
+                cachedCoreA = colorA
+                cachedCoreB = colorB
+            }
+            corePaint.shader = cachedCore
             canvas.drawCircle(cx, cy, coreR * 0.62f, corePaint)
 
             // microphone level arc
@@ -524,6 +659,28 @@ class JimiBubble(private val context: Context) {
 
         private fun withAlpha(color: Int, alpha: Int): Int =
             Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+    }
+}
+
+/**
+ * Chevron-down drawn in code (no emoji, no image asset) — the bubble's minimize
+ * button. 48dp touch target, set by the caller.
+ */
+class ChevronDownView(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val s = min(width, height) * 0.26f
+        paint.strokeWidth = min(width, height) * 0.09f
+        canvas.drawLine(cx - s, cy - s * 0.45f, cx, cy + s * 0.45f, paint)
+        canvas.drawLine(cx + s, cy - s * 0.45f, cx, cy + s * 0.45f, paint)
     }
 }
 

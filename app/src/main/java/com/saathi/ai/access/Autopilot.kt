@@ -1,6 +1,7 @@
 package com.saathi.ai.access
 
 import android.graphics.Rect
+import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 import com.saathi.ai.live.SessionHub
 
@@ -28,6 +29,13 @@ class Autopilot(
 
     private val history = ArrayDeque<StepMemory>()
     private val maxSteps = 22
+
+    /**
+     * Set when a step cannot proceed honestly (e.g. an EditText with no
+     * extractable value to type): [run] stops and the verdict is BLOCKED,
+     * never a silent "done".
+     */
+    private var blockedReason: String? = null
 
     /**
      * Executes a goal. [onStep] is called with a Bangla progress string that the
@@ -84,7 +92,11 @@ class Autopilot(
             onStep("«$label» চাপছি")
 
             val before = fingerprint
-            val acted = actOn(target, keywords)
+            val acted = actOn(target, keywords, goal)
+            if (blockedReason != null) {
+                log.appendLine("আটকে: $blockedReason")
+                break
+            }
             Thread.sleep(if (acted) 620 else 300)
             val after = screenFingerprint(service.rootOrNull())
 
@@ -142,16 +154,37 @@ class Autopilot(
         return if (bestScore >= 3) best else null
     }
 
-    private fun actOn(node: AccessibilityNodeInfo, keywords: List<String>): Boolean {
+    private fun actOn(node: AccessibilityNodeInfo, keywords: List<String>, goal: String): Boolean {
         return try {
             if (node.className?.contains("EditText") == true || node.isEditable) {
-                // focus, then type whatever the goal implies
+                // Password fields are never typed by Jimi — same policy as
+                // VisualCore/ActionMapper (sensitive screens stop the run).
+                val variation = node.inputType and InputType.TYPE_MASK_VARIATION
+                if (variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                    variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                ) {
+                    blockedReason = "এই ঘরটি পাসওয়ার্ডের — পাসওয়ার্ড জিমি নিজে টাইপ করে না, " +
+                        "তুমি নিজে লিখে নাও"
+                    return false
+                }
+                // Focus, tap, then type the value recovered from the goal.
+                // If no value can be recovered, the step is BLOCKED — the old
+                // code tapped the field and returned true without typing
+                // anything, which looked like success and was not.
+                val value = extractTypeValue(goal)
+                if (value.isNullOrBlank()) {
+                    blockedReason = "এই ঘরে কী লিখতে হবে বুঝতে পারিনি — «${goal.take(80)}» থেকে " +
+                        "মান বের করা যায়নি। কী লিখব সেটা স্পষ্ট করে বলো " +
+                        "(যেমন: সার্চ বক্সে «ঢাকা» লিখো)"
+                    return false
+                }
                 node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 Thread.sleep(260)
                 val bounds = Rect().also { node.getBoundsInScreen(it) }
                 gestures.tap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
-                true
+                Thread.sleep(260)
+                service.typeText(value)
             } else {
                 var n: AccessibilityNodeInfo? = node
                 var guard = 0
@@ -166,6 +199,32 @@ class Autopilot(
         } catch (t: Throwable) {
             false
         }
+    }
+
+    /**
+     * Recovers the text to type from the goal — e.g. «সার্চ বক্সে "ঢাকা" লিখো»
+     * or «নাম ঘরে রাকিব লিখো». Quoted text wins; otherwise the words before
+     * the write-verb, minus field words ("সার্চ", "বক্সে", "নাম"…), are the
+     * value. Returns null when nothing can be recovered — guessing a value
+     * into a form would be worse than stopping.
+     */
+    private fun extractTypeValue(goal: String): String? {
+        Regex("[\"“«']([^\"”»']{1,120})[\"”»']").find(goal)?.let {
+            return it.groupValues[1].trim().takeIf { s -> s.isNotEmpty() }
+        }
+        val verb = Regex("(লিখে দাও|টাইপ করে দাও|টাইপ করো|টাইপ করুন|লিখো|লেখো|লিখুন)")
+            .find(goal) ?: return null
+        val before = goal.substring(0, verb.range.first).trim()
+        if (before.isEmpty()) return null
+        val fieldWords = setOf(
+            "ঘরে", "বক্সে", "বাক্সে", "ফিল্ডে", "খানায়", "জায়গায়", "এখানে", "ওখানে", "মধ্যে",
+            "নাম", "সার্চ", "সার্চে", "খুঁজুন", "খুঁজো", "ইমেইল", "ইউজারনেম", "পাসওয়ার্ড",
+            "ঠিকানা", "ফোন", "নম্বর", "নাম্বার", "আমার", "এই", "ওই", "টি", "টা"
+        )
+        val value = before.split(Regex("[\\s,]+"))
+            .filter { it.lowercase() !in fieldWords }
+            .joinToString(" ").trim()
+        return value.ifBlank { null }
     }
 
     /** When stuck, try a common escape hatch. */
@@ -227,12 +286,17 @@ class Autopilot(
             log.contains("পাইনি") ||
             log.contains("থামছি") ||
             log.contains("পড়া যায়নি")
+        // A step that stopped because it honestly could not proceed (e.g. an
+        // EditText with no recoverable value) is BLOCKED, not FAILED.
+        val blocked = log.contains("আটকে:")
 
         val screen = runCatching { service.dumpScreen().lowercase() }.getOrDefault("")
         val visible = keywords.filter { it.isNotBlank() && screen.contains(it.lowercase()) }
         val proven = changed && visible.isNotEmpty() && !stuck
 
         val head = when {
+            blocked -> "আটকে: " + (log.lineSequence().firstOrNull { it.startsWith("আটকে:") }
+                ?.removePrefix("আটকে:")?.trim() ?: "এই ধাপে কী করতে হবে বুঝতে পারিনি")
             proven -> "সফল: কাজটা সত্যিই হয়েছে — স্ক্রিনে মিল পাওয়া গেছে: ${visible.take(4).joinToString(", ")}"
             changed && !stuck -> "আংশিক: কিছু ধাপ হয়েছে, কিন্তু শেষ ফল স্ক্রিনে নিশ্চিত করতে পারিনি। " +
                 "«শেষ» বলছি না — বাকিটা তোমাকে দেখাতে হবে বা আরেকবার চেষ্টা করতে বলো।"
@@ -240,7 +304,7 @@ class Autopilot(
             else -> "ব্যর্থ: কিছুই হয়নি — কোনো ধাপে স্ক্রিন বদলায়নি। মিথ্যা বলব না।"
         }
 
-        val next = if (!proven) {
+        val next = if (!proven && !blocked) {
             val missing = keywords.filter { it.isNotBlank() && !screen.contains(it.lowercase()) }.take(5)
             if (missing.isEmpty()) "\nআরও যাচাই দরকার।"
             else "\nস্ক্রিনে এখনো নেই: ${missing.joinToString(", ")}"

@@ -99,7 +99,7 @@ class ContextSummarizer(private val context: Context) {
     /** Everything the next prompt needs to know, assembled from local stores. */
     fun workingContext(goal: String, maxChars: Int = 3400): String {
         val parts = mutableListOf<String>()
-        val mem = MemoryStore(context).promptBlock()
+        val mem = MemoryStore(context).promptBlock(goal)
         if (mem.isNotBlank()) parts.add(mem)
         val hist = TaskHistory(context).similar(goal, 2).joinToString("\n") { r ->
             "আগের অনুরূপ টাস্ক [${r.status}]: ${r.goal} → ${r.report.lines().firstOrNull()?.take(160)}"

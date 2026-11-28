@@ -294,6 +294,28 @@ object ToolRegistry {
             mapOf("query" to ("STRING" to "Place to find")),
             listOf("query")
         )
+        // ---- location (Wave-4: declaration only — ToolExecutor wiring is Wave-5)
+        list += fn(
+            "get_current_location",
+            "ব্যবহারকারীর বর্তমান অবস্থান (GPS/নেটওয়ার্ক) + ঠিকানা বলো। শুধু ব্যবহারকারী চাইলে ডাকো; লোকেশন কোথাও আপলোড হয় না। অনুমতি না থাকলে টুল নিজেই বাংলায় জানাবে কীভাবে দিতে হয়।",
+        )
+        list += fn(
+            "save_location",
+            "একটি জায়গা নাম দিয়ে সেভ করো (বাসা/অফিস/প্রিয় জায়গা) — শুধু ফোনে থাকে, memory_forget দিয়ে মোছা যায়।",
+            mapOf(
+                "name" to ("STRING" to "নাম, যেমন বাসা বা অফিস"),
+                "latitude" to ("NUMBER" to "অক্ষাংশ (-90..90)"),
+                "longitude" to ("NUMBER" to "দ্রাঘিমাংশ (-180..180)"),
+                "address" to ("STRING" to "ঠিকানা, থাকলে")
+            ),
+            listOf("name", "latitude", "longitude")
+        )
+        list += fn(
+            "navigate_to",
+            "Google Maps নেভিগেশন খোলো — সেভ করা জায়গার নাম, 'lat,lng', বা যেকোনো জায়গা/ঠিকানা।",
+            mapOf("query" to ("STRING" to "সেভ করা নাম, lat,lng, বা জায়গার নাম/ঠিকানা")),
+            listOf("query")
+        )
         list += fn(
             "play_store_search",
             "Search the Play Store for an app.",
@@ -1210,7 +1232,8 @@ object ToolRegistry {
         call_number, call_contact, send_sms, read_recent_sms, read_call_log, read_contacts,
         toggle_flashlight, set_volume, vibrate, set_alarm, set_timer, device_status,
         open_settings, open_camera, take_photo, latest_photos, remember, recall,
-        web_search, open_weather, map_search, play_store_search, upi_pay, upi_scan,
+        web_search, open_weather, map_search, get_current_location, save_location,
+        navigate_to, play_store_search, upi_pay, upi_scan,
         copy_text, paste_text, share_text, medicine_reminder, battery_status, time_now,
         find_app, deep_link, long_press, screen_bounds, read_clipboard, write_clipboard.
 

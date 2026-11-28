@@ -29,6 +29,12 @@ class LiveClient(private val listener: Listener) {
     interface Listener {
         fun onSetupComplete()
         fun onAudio(pcm: ByteArray)
+        /**
+         * Generation-stamped audio delivery. [generation] বাড়ে প্রতিবার
+         * interruption-এ আর প্রতিটা turn শেষে; বাসি generation-এর chunk
+         * ফেলে দেওয়ার জন্য। Default: পুরনো [onAudio]-তে পাঠিয়ে দেয়।
+         */
+        fun onAudio(pcm: ByteArray, generation: Int) { onAudio(pcm) }
         fun onInputTranscript(text: String)
         fun onOutputTranscript(text: String)
         fun onTurnComplete()
@@ -67,11 +73,29 @@ class LiveClient(private val listener: Listener) {
     @Volatile
     private var userClosed = false
 
+    /**
+     * V1 — বাসি অডিও বাতিলের generation counter। প্রতিবার interruption-এ আর
+     * প্রতিটা turn শেষে বাড়ে; অডিও chunk-এর সঙ্গে এই generation-ই যায়।
+     * [audioSuppressed] চালু থাকলে (interrupted turn এখনো শেষ হয়নি) আসা
+     * অডিও chunk ফেলে দেওয়া হয় — সেগুলো flush-এর পর queue-তে ঢুকে
+     * পুরনো কণ্ঠ/অর্ধেক বাক্য বাজাতো। Suppression খোলে turnComplete-এ;
+     * সুরক্ষা হিসেবে ব্যবহারকারী আবার কথা বললে (inputTranscription) আর
+     * নতুন setup হলে (setupComplete) — কারণ turnComplete হারিয়ে গেলে
+     * suppression আটকে থেকে পরের সব অডিও চিরতরে বন্ধ হয়ে যেত।
+     */
+    @Volatile
+    private var generation = 0
+
+    @Volatile
+    private var audioSuppressed = false
+
     val isReady: Boolean get() = ready
 
     fun connect(cfg: Config) {
         ready = false
         userClosed = false
+        generation = 0
+        audioSuppressed = false
         socket?.cancel()
 
         val request = Request.Builder().url("$WS_BASE?key=${cfg.apiKey}").build()
@@ -179,6 +203,8 @@ class LiveClient(private val listener: Listener) {
 
             if (msg.has("setupComplete")) {
                 ready = true
+                generation = 0
+                audioSuppressed = false
                 listener.onSetupComplete()
                 return
             }
@@ -220,10 +246,22 @@ class LiveClient(private val listener: Listener) {
 
             val content = msg.optJSONObject("serverContent") ?: return
 
-            if (content.optBoolean("interrupted", false)) listener.onInterrupted()
+            // V1: interrupted আর modelTurn অডিও একই serverContent-এ আসতে পারে।
+            // onInterrupted() (player flush) ডাকার পর ঐ মেসেজের অডিও আর
+            // পাঠানো যাবে না — নইলে বাসি অডিও queue-তে ঢুকে বেজে ওঠে।
+            val interrupted = content.optBoolean("interrupted", false)
+            if (interrupted) {
+                generation++
+                audioSuppressed = true
+                listener.onInterrupted()
+            }
 
             content.optJSONObject("inputTranscription")?.optString("text")
-                ?.takeIf { it.isNotEmpty() }?.let(listener::onInputTranscript)
+                ?.takeIf { it.isNotEmpty() }?.let {
+                    // ব্যবহারকারী আবার কথা বলছে — নতুন turn শুরু হচ্ছে।
+                    audioSuppressed = false
+                    listener.onInputTranscript(it)
+                }
 
             content.optJSONObject("outputTranscription")?.optString("text")
                 ?.takeIf { it.isNotEmpty() }?.let(listener::onOutputTranscript)
@@ -239,13 +277,21 @@ class LiveClient(private val listener: Listener) {
                     val data = inline.optString("data", "")
                     val mime = inline.optString("mimeType", "")
                     if (data.isNotEmpty() && mime.startsWith("audio/")) {
+                        // বাসি chunk বাতিল: interrupted মেসেজের অডিও, বা
+                        // interrupted turn শেষ হওয়ার আগে আসা trailing অডিও।
+                        if (interrupted || audioSuppressed) continue
                         val pcm = Base64.decode(data, Base64.NO_WRAP)
-                        if (pcm.isNotEmpty()) listener.onAudio(pcm)
+                        if (pcm.isNotEmpty()) listener.onAudio(pcm, generation)
                     }
                 }
             }
 
-            if (content.optBoolean("turnComplete", false)) listener.onTurnComplete()
+            if (content.optBoolean("turnComplete", false)) {
+                // Interrupted turn-ও এখানেই শেষ হয় — পরের turn নতুন generation।
+                generation++
+                audioSuppressed = false
+                listener.onTurnComplete()
+            }
         } catch (t: Throwable) {
             // A malformed frame must never kill the session.
             listener.onError("parse: ${t.message}")
@@ -276,6 +322,24 @@ class LiveClient(private val listener: Listener) {
             // Live transcript for the UI.
             .put("inputAudioTranscription", JSONObject())
             .put("outputAudioTranscription", JSONObject())
+            // V3 — VAD / turn boundary: মাঝপথে থামা আর অর্ধেক বাক্যে নতুন
+            // উত্তর কমাতে automatic activity detection। Field নাম Gemini Live
+            // API-র realtimeInputConfig.automaticActivityDetection অনুযায়ী;
+            // API অচেনা field নীরবে উপেক্ষা করে, তাই ভুল নামে কম্পাইল ভাঙবে
+            // না — শুধু কাজ করবে না। endOfSpeechSensitivity LOW রাখা হয়েছে
+            // যাতে কথা শেষ ভেবে মাঝবাক্যে turn না কাটে; silence 600ms।
+            .put(
+                "realtimeInputConfig",
+                JSONObject().put(
+                    "automaticActivityDetection",
+                    JSONObject()
+                        .put("disabled", false)
+                        .put("startOfSpeechSensitivity", "START_OF_SPEECH_SENSITIVITY_HIGH")
+                        .put("endOfSpeechSensitivity", "END_OF_SPEECH_SENSITIVITY_LOW")
+                        .put("prefixPaddingMs", 100)
+                        .put("silenceDurationMs", 600)
+                )
+            )
             // Unlimited session length: compress old context instead of dying at 15 min.
             .put(
                 "contextWindowCompression",

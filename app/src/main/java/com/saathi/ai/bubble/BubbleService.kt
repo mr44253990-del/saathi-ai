@@ -155,16 +155,24 @@ class BubbleService : Service() {
         var showing = false
             private set
 
-        fun show(context: Context) {
+        /**
+         * Starts the bubble service. Returns true when the service was started
+         * (or was already running); false when the start was rejected — e.g. the
+         * overlay permission is missing — so the caller can tell the user instead
+         * of silently dropping to the background.
+         */
+        fun show(context: Context): Boolean {
             val intent = Intent(context, BubbleService::class.java)
-            try {
+            return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
+                true
             } catch (t: Throwable) {
-                // ignore: overlay permission missing
+                // overlay permission missing / background-start rejected
+                false
             }
         }
 

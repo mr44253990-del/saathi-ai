@@ -47,25 +47,34 @@ import com.saathi.ai.ui.theme.TextPrimary
 import com.saathi.ai.ui.theme.Violet
 import com.saathi.ai.ui.theme.jimi
 
-/** Full-screen animated background used by every screen. */
+/**
+ * Full-screen background. One flat vertical gradient everywhere; the radial glow
+ * is drawn only on Home ([glow] = true) so other screens stop paying for two
+ * large full-screen radial gradients every frame.
+ */
 @Composable
-fun SaathiBackground(content: @Composable BoxScope.() -> Unit) {
+fun SaathiBackground(glow: Boolean = false, content: @Composable BoxScope.() -> Unit) {
     val p = jimi
     Box(
         modifier = Modifier
             .background(Brush.verticalGradient(listOf(p.bgTop, p.bgMid, p.bgBottom)))
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(p.glowA.copy(alpha = 0.22f), Color.Transparent),
-                    radius = 1100f
-                )
-            )
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(p.glowB.copy(alpha = 0.12f), Color.Transparent),
-                    center = androidx.compose.ui.geometry.Offset(1600f, 2200f),
-                    radius = 1200f
-                )
+            .then(
+                if (glow) {
+                    Modifier
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(p.glowA.copy(alpha = 0.22f), Color.Transparent),
+                                radius = 1100f
+                            )
+                        )
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(p.glowB.copy(alpha = 0.12f), Color.Transparent),
+                                center = androidx.compose.ui.geometry.Offset(1600f, 2200f),
+                                radius = 1200f
+                            )
+                        )
+                } else Modifier
             )
     ) {
         content()

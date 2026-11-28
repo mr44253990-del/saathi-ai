@@ -10,7 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,9 +63,14 @@ class MainActivity : ComponentActivity() {
     private var cameraController: CameraController? = null
     private var previewView: PreviewView? = null
 
-    private var accessibilityOn = false
-    private var bubbleOn = false
-    private var hotwordOn = false
+    // Compose state (not plain vars): Home's chips read these, so a toggle must
+    // recompose immediately instead of waiting for the next onResume.
+    private var accessibilityOn by mutableStateOf(false)
+    private var bubbleOn by mutableStateOf(false)
+    private var hotwordOn by mutableStateOf(false)
+
+    /** True only while the user is leaving via minimize-to-bubble (see onPause). */
+    private var isMinimizing = false
 
     private val screenCaptureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -119,10 +127,22 @@ class MainActivity : ComponentActivity() {
                     },
                     onToggleBubble = {
                         if (Settings.canDrawOverlays(this)) {
-                            if (bubbleOn) BubbleService.hide(this) else BubbleService.show(this)
-                            bubbleOn = !bubbleOn
-                            prefs.bubbleEnabled = bubbleOn
+                            if (bubbleOn) {
+                                BubbleService.hide(this)
+                                bubbleOn = false
+                                prefs.bubbleEnabled = false
+                            } else if (BubbleService.show(this)) {
+                                bubbleOn = true
+                                prefs.bubbleEnabled = true
+                            } else {
+                                Toast.makeText(this, "বাবল দেখানো যায়নি", Toast.LENGTH_LONG).show()
+                            }
                         } else {
+                            Toast.makeText(
+                                this,
+                                "বাবল দেখাতে Overlay অনুমতি দাও",
+                                Toast.LENGTH_LONG
+                            ).show()
                             openOverlaySettings()
                         }
                     },
@@ -132,6 +152,7 @@ class MainActivity : ComponentActivity() {
                         prefs.hotwordEnabled = hotwordOn
                     },
                     onMinimize = { minimizeToBubble() },
+                    onFinish = { finish() },
                     onSendText = { text -> LiveSessionService.sendText(this, text) },
                     getPreview = { previewView },
                     onRefreshSpecial = { refreshSpecial() }
@@ -190,6 +211,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // The minimize path has done its job once we are back in front.
+        isMinimizing = false
         refreshSpecial()
         // The app is in front of the user, so the floating bubble steps aside.
         if (bubbleOn) com.saathi.ai.bubble.BubbleService.autoHide(this)
@@ -220,12 +243,23 @@ class MainActivity : ComponentActivity() {
 
     private fun minimizeToBubble() {
         if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(
+                this,
+                "বাবল দেখাতে Overlay অনুমতি দাও",
+                Toast.LENGTH_LONG
+            ).show()
             openOverlaySettings()
             return
         }
         prefs.bubbleEnabled = true
-        BubbleService.show(this)
+        // If the bubble cannot be shown, stay in the app and say so — never drop
+        // to the background with no bubble (the old silent failure).
+        if (!BubbleService.show(this)) {
+            Toast.makeText(this, "বাবল দেখানো যায়নি", Toast.LENGTH_LONG).show()
+            return
+        }
         bubbleOn = true
+        isMinimizing = true
         // a little delay so the bubble appears before the window animates away
         window.decorView.postDelayed({ moveTaskToBack(true) }, 120)
     }
@@ -300,8 +334,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Leaving the app: the bubble comes back so background work stays visible.
-        if (bubbleOn && prefs.bubbleEnabled) {
+        // Leaving the app: the bubble comes back so background work stays visible —
+        // but only on the real minimize path. A permission sheet or system prompt
+        // also pauses the activity, and must NOT summon the bubble (flicker).
+        if (isMinimizing && bubbleOn && prefs.bubbleEnabled) {
             com.saathi.ai.bubble.BubbleService.autoShow(this)
         }
     }
@@ -330,24 +366,65 @@ private fun JimiApp(
     onToggleBubble: () -> Unit,
     onToggleHotword: () -> Unit,
     onMinimize: () -> Unit,
+    onFinish: () -> Unit = {},
     onSendText: (String) -> Unit,
     getPreview: () -> PreviewView?,
     onRefreshSpecial: () -> Unit
 ) {
     val context = LocalContext.current
 
-    // A deep link (task notification) can land straight on a page once onboarding
-    // is done; otherwise always start at the splash so permissions get checked.
-    var screen by remember {
-        mutableStateOf(
-            if (initialScreen != null && prefs.onboardingDone) initialScreen else "splash"
-        )
+    // Backstack navigation (replaces the old one-level `returnTo`): every screen
+    // change pushes, Back pops. The initial flow (splash/permissions) is replaced
+    // in place, never pushed, so Back from home never lands on the splash.
+    // A deep link lands on [home, initialScreen] so Back returns to home.
+    val backstack = remember {
+        mutableStateListOf<String>().apply {
+            if (initialScreen != null && prefs.onboardingDone && initialScreen != "home") {
+                add("home")
+                add(initialScreen)
+            } else if (initialScreen == "home" && prefs.onboardingDone) {
+                add("home")
+            } else {
+                add("splash")
+            }
+        }
     }
-    // secondary pages (memory/themes/files/games) remember their origin, so the
-    // back arrow always returns the user to where they actually came from
-    var returnTo by remember { mutableStateOf("home") }
+    val screen = backstack.last()
+    fun navigateTo(dest: String) {
+        if (backstack.lastOrNull() != dest) backstack.add(dest)
+    }
+    fun replaceScreen(dest: String) {
+        if (backstack.isNotEmpty()) backstack[backstack.lastIndex] = dest
+        else backstack.add(dest)
+    }
+    fun goHome() {
+        backstack.clear()
+        backstack.add("home")
+    }
+    fun goBack(): Boolean {
+        if (backstack.size > 1) {
+            backstack.removeAt(backstack.lastIndex)
+            return true
+        }
+        return false
+    }
+    // Home's text-input panel is hoisted here so the single root BackHandler can
+    // close it before touching the backstack.
+    var homeTextOpen by remember { mutableStateOf(false) }
     var configured by remember { mutableStateOf(prefs.isConfigured) }
     val state by SessionHub.state.collectAsState()
+
+    // One root BackHandler (Android 16: onBackPressed override no longer works):
+    // close the open panel → pop the backstack → home minimizes to the bubble →
+    // only then leave the app.
+    BackHandler {
+        when {
+            homeTextOpen -> homeTextOpen = false
+            backstack.size > 1 -> backstack.removeAt(backstack.lastIndex)
+            backstack.lastOrNull() == "home" -> onMinimize()
+            else -> onFinish()
+        }
+    }
 
     // v3 bring-up: these must exist before the user asks for anything, so a task
     // survives a restart, errors are on record and the browser can be killed.
@@ -380,18 +457,18 @@ private fun JimiApp(
     ) { current ->
         when (current) {
             "splash" -> SplashScreen(onFinished = {
-                screen = if (!prefs.onboardingDone) "permissions" else "home"
+                replaceScreen(if (!prefs.onboardingDone) "permissions" else "home")
                 onRefreshSpecial()
             })
 
             "permissions" -> PermissionsScreen(onDone = {
                 prefs.onboardingDone = true
                 onRefreshSpecial()
-                screen = "home"
+                replaceScreen("home")
             })
 
             "draw" -> com.saathi.ai.create.DrawingScreen(
-                onBack = { screen = returnTo },
+                onBack = { goBack() },
                 onShare = { bmp ->
                     runCatching {
                         val dir = java.io.File(context.cacheDir, "art")
@@ -405,37 +482,38 @@ private fun JimiApp(
 
             "hub" -> HubScreen(
                 accessibilityHealthy = accessibilityOn,
-                onOpenMemory = { returnTo = "hub"; screen = "memory" },
-                onOpenThemes = { returnTo = "hub"; screen = "themes" },
-                onOpenDraw = { returnTo = "hub"; screen = "draw" },
-                onOpenFiles = { screen = "files" },
-                onOpenGames = { screen = "games" },
-                onOpenTasks = { returnTo = "hub"; screen = "tasks" },
-                onOpenControl = { returnTo = "hub"; screen = "control" },
-                onBack = { screen = "home" }
+                orbIntensity = prefs.orbIntensity,
+                onOpenMemory = { navigateTo("memory") },
+                onOpenThemes = { navigateTo("themes") },
+                onOpenDraw = { navigateTo("draw") },
+                onOpenFiles = { navigateTo("files") },
+                onOpenGames = { navigateTo("games") },
+                onOpenTasks = { navigateTo("tasks") },
+                onOpenControl = { navigateTo("control") },
+                onBack = { goBack() }
             )
 
             // The background worker's notification deep-links straight here.
-            "tasks" -> com.saathi.ai.ui.TaskScreen(onBack = { screen = returnTo })
+            "tasks" -> com.saathi.ai.ui.TaskScreen(onBack = { goBack() })
 
-            "control" -> com.saathi.ai.ui.ControlCenterScreen(onBack = { screen = returnTo })
+            "control" -> com.saathi.ai.ui.ControlCenterScreen(onBack = { goBack() })
 
-            "files" -> FilesScreen(onBack = { screen = "hub" })
+            "files" -> FilesScreen(onBack = { goBack() })
 
             "games" -> GamesScreen(
-                onBack = { screen = "hub" },
+                onBack = { goBack() },
                 onPlayCarrom = {
-                    screen = "home"
+                    goHome()
                     onSendText("ক্যারম খেলব — আসল বোর্ড খুলে নিজে স্ট্রাইক করো, " +
                         "মুখে মুখে না। প্রথমে open_carrom, তারপর বোর্ড পড়ে strike_carrom।")
                 },
-                onStartGame = { game -> screen = "home"; onSendText("$game শুরু করো") }
+                onStartGame = { game -> goHome(); onSendText("$game শুরু করো") }
             )
 
             "memory" -> MemoryScreen(
                 memory = com.saathi.ai.data.MemoryStore(context),
                 chats = com.saathi.ai.data.ChatStore(context),
-                onBack = { screen = returnTo }
+                onBack = { goBack() }
             )
 
             "themes" -> ThemePickerScreen(
@@ -444,17 +522,17 @@ private fun JimiApp(
                     prefs.themeId = it
                     onThemeChanged(it)
                 },
-                onBack = { screen = returnTo }
+                onBack = { goBack() }
             )
 
             "settings" -> SettingsScreen(
                 prefs = prefs,
                 onBack = {
                     configured = prefs.isConfigured
-                    screen = "home"
+                    goBack()
                 },
                 onSaved = { configured = prefs.isConfigured },
-                onOpenThemes = { returnTo = "settings"; screen = "themes" },
+                onOpenThemes = { navigateTo("themes") },
                 onThemeChanged = onThemeChanged,
                 onAccentChanged = onAccentChanged
             )
@@ -468,6 +546,9 @@ private fun JimiApp(
                 accessibilityOn = accessibilityOn,
                 bubbleOn = bubbleOn,
                 hotwordOn = hotwordOn,
+                orbIntensity = prefs.orbIntensity,
+                textOpen = homeTextOpen,
+                onTextOpenChange = { homeTextOpen = it },
                 cameraPreviewView = getPreview(),
                 onStart = onStartSession,
                 onEnd = onEndSession,
@@ -478,11 +559,11 @@ private fun JimiApp(
                 onToggleBubble = onToggleBubble,
                 onToggleHotword = onToggleHotword,
                 onSendText = onSendText,
-                onOpenSettings = { screen = "settings" },
-                onOpenMemory = { returnTo = "home"; screen = "memory" },
-                onOpenDraw = { returnTo = "home"; screen = "draw" },
-                onOpenHub = { screen = "hub" },
-                onOpenTasks = { returnTo = "home"; screen = "tasks" },
+                onOpenSettings = { navigateTo("settings") },
+                onOpenMemory = { navigateTo("memory") },
+                onOpenDraw = { navigateTo("draw") },
+                onOpenHub = { navigateTo("hub") },
+                onOpenTasks = { navigateTo("tasks") },
                 onNewChat = {
                     com.saathi.ai.data.ChatStore(context).newChat()
                     SessionHub.update { it.copy(userText = "", modelText = "", lastTool = "", bubbleMsg = "", error = null) }

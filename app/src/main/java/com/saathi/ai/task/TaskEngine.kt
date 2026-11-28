@@ -7,6 +7,7 @@ import com.saathi.ai.agent.ResourceLocks
 import com.saathi.ai.agent.token
 import com.saathi.ai.bubble.BubbleService
 import com.saathi.ai.core.ErrorCenter
+import com.saathi.ai.data.MemoryStore
 import com.saathi.ai.data.SecurePrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -320,6 +321,14 @@ object TaskEngine {
                     .firstOrNull { it.contains("ব্যর্থ") || it.contains("আটকে") } ?: ""
             } else ""
             run.artifacts.addAll(result.artifacts)
+            // Wave-4: a DONE task teaches memory — but only what the report
+            // explicitly marks "শেখা:", never raw task output.
+            if (result.status == AgentStatus.DONE) {
+                runCatching {
+                    val learned = MemoryStore(context).learnFromTask(run.goal, run.report)
+                    if (learned.isNotBlank()) run.history.add("${fmt.format(Date())} $learned")
+                }
+            }
             run.history.add("${fmt.format(Date())} ${run.stateBangla()} — ${result.status.token()}")
             ResourceLocks.release(run.id, ResourceLocks.heldBy(run.id))
             publish(); persistSafe()

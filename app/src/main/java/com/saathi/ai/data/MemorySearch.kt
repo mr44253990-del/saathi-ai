@@ -16,7 +16,15 @@ import java.util.Locale
  */
 class MemorySearch(private val context: Context) {
 
-    data class Hit(val source: String, val title: String, val snippet: String, val score: Int, val whenText: String) {
+    data class Hit(
+        val source: String,
+        val title: String,
+        val snippet: String,
+        val score: Int,
+        val whenText: String,
+        /** Epoch millis — sorting uses this, not the display string. */
+        val whenMillis: Long = 0L
+    ) {
         fun line(): String = "[$source] $title — $snippet ($whenText)"
     }
 
@@ -30,7 +38,7 @@ class MemorySearch(private val context: Context) {
             MemoryStore(context).all().forEach { e ->
                 val hay = "${e.key} ${e.value}".lowercase()
                 val s = score(hay, q, words, kind = 5)
-                if (s > 0) hits.add(Hit("মেমোরি", e.key.take(40), e.value.take(90), s, fmt.format(Date(e.createdAt))))
+                if (s > 0) hits.add(Hit("মেমোরি", e.key.take(40), e.value.take(90), s, fmt.format(Date(e.createdAt)), e.createdAt))
             }
             ChatStore(context).chats().forEach { c ->
                 val hay = (c.title + " " + c.messages.joinToString(" ") { it.text }).lowercase()
@@ -41,7 +49,7 @@ class MemorySearch(private val context: Context) {
                     hits.add(
                         Hit(
                             "কথা", c.title.take(40),
-                            (best?.text ?: "").take(90), s, fmt.format(Date(c.created))
+                            (best?.text ?: "").take(90), s, fmt.format(Date(c.created)), c.created
                         )
                     )
                 }
@@ -54,7 +62,7 @@ class MemorySearch(private val context: Context) {
                         Hit(
                             "টাস্ক", "[${r.status}] ${r.goal.take(40)}",
                             r.report.lines().firstOrNull { it.isNotBlank() }?.take(90) ?: "",
-                            s, fmt.format(Date(r.endedAt))
+                            s, fmt.format(Date(r.endedAt)), r.endedAt
                         )
                     )
                 }
@@ -62,12 +70,12 @@ class MemorySearch(private val context: Context) {
             com.saathi.ai.access.FileTools(context).find(q, limit).forEach { f ->
                 // FileTools.Entry carries no timestamp, so read it from the file itself.
                 val at = java.io.File(f.path).lastModified()
-                hits.add(Hit("ফাইল", f.name.take(50), f.path.take(90), 6, fmt.format(Date(at))))
+                hits.add(Hit("ফাইল", f.name.take(50), f.path.take(90), 6, fmt.format(Date(at)), at))
             }
         } catch (t: Throwable) {
             ErrorCenter.logThrow("system", "মেমোরি সার্চ ব্যর্থ", t)
         }
-        return hits.sortedWith(compareByDescending<Hit> { it.score }.thenByDescending { it.whenText })
+        return hits.sortedWith(compareByDescending<Hit> { it.score }.thenByDescending { it.whenMillis })
             .distinctBy { it.title + it.snippet }
             .take(limit)
     }

@@ -88,7 +88,7 @@ class ProjectWorkspace(private val context: Context) {
         if (all().any { it.name.equals(clean, true) }) return "আংশিক: «$clean» নামে প্রজেক্ট আগেই আছে — সেটিতেই যোগ করছি"
         val p = Project(id = "p${System.currentTimeMillis()}", name = clean, note = note.take(4000))
         persist(p)
-        selectedId = p.id
+        select(p.id)
         return "সফল: প্রজেক্ট «$clean» তৈরি হয়েছে এবং নির্বাচিত হয়েছে (আইডি ${p.id})"
     }
 
@@ -96,11 +96,12 @@ class ProjectWorkspace(private val context: Context) {
         val q = nameOrId.trim().lowercase()
         val p = all().firstOrNull { it.id == q || it.name.lowercase().contains(q) }
             ?: return "ব্যর্থ: «$nameOrId» নামে কোনো প্রজেক্ট নেই"
-        selectedId = p.id
+        select(p.id)
         return "সফল: প্রজেক্ট «${p.name}» নির্বাচিত হয়েছে\n${brief(p)}"
     }
 
     fun current(): Project? {
+        loadSelection()
         val list = all()
         return list.firstOrNull { it.id == selectedId } ?: list.firstOrNull()
     }
@@ -148,7 +149,7 @@ class ProjectWorkspace(private val context: Context) {
         list.removeAll { it.id == id || it.name.equals(id, true) }
         if (list.size == before) return "ব্যর্থ: প্রজেক্ট পাওয়া যায়নি — $id"
         save(list)
-        if (selectedId == id) selectedId = list.firstOrNull()?.id
+        if (selectedId == id) select(list.firstOrNull()?.id)
         return "সফল: প্রজেক্ট মুছে ফেলা হয়েছে (ফাইলগুলো ডিস্কে আছে, শুধু তালিকা থেকে সরানো হয়েছে)"
     }
 
@@ -192,7 +193,36 @@ class ProjectWorkspace(private val context: Context) {
         @Volatile var selectedId: String? = null
             private set
 
+        private const val PREFS_SELECTED = "jimi_projects"
+        private const val KEY_SELECTED_ID = "selected_id"
+
+        /** Application context, captured so select() can persist without a caller context. */
+        @Volatile private var appContext: Context? = null
+
         /** Called by the dashboard when the user picks a project from the list. */
-        fun select(id: String?) { selectedId = id }
+        fun select(id: String?) {
+            selectedId = id
+            // Persist: previously this was memory-only and died with the process.
+            runCatching {
+                appContext?.getSharedPreferences(PREFS_SELECTED, Context.MODE_PRIVATE)
+                    ?.edit()?.apply {
+                        if (id == null) remove(KEY_SELECTED_ID) else putString(KEY_SELECTED_ID, id)
+                    }?.apply()
+            }
+        }
+
+        /** Reads the persisted selection back into memory (no-op if already set). */
+        fun loadSelection() {
+            if (selectedId != null) return
+            selectedId = runCatching {
+                appContext?.getSharedPreferences(PREFS_SELECTED, Context.MODE_PRIVATE)
+                    ?.getString(KEY_SELECTED_ID, null)
+            }.getOrNull()
+        }
+    }
+
+    init {
+        if (appContext == null) appContext = context.applicationContext
+        loadSelection()
     }
 }

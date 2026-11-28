@@ -5,7 +5,12 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Human-like touch synthesis.
@@ -366,6 +371,16 @@ class GestureEngine(private val service: AccessibilityService) {
             this(Vec(0f, 0f), emptyList(), startDelay, duration, path)
     }
 
+    /**
+     * Dispatches the gesture and returns what Android actually did with it.
+     * The old code called `dispatchGesture()` with a null callback and returned
+     * `true` at once, so "হয়েছে" only meant "sent". Now the callback's
+     * completed/cancelled result is awaited (at most [GESTURE_TIMEOUT_MS]);
+     * a timeout or a cancellation returns false.
+     *
+     * The callback runs on a dedicated thread (never the main looper), so
+     * waiting for it is safe even if the caller is on the main thread.
+     */
     private fun dispatch(strokes: List<Stroke>): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         if (strokes.isEmpty()) return false
@@ -382,12 +397,48 @@ class GestureEngine(private val service: AccessibilityService) {
                 builder.addStroke(GestureDescription.StrokeDescription(path, 0, duration))
             }
         }
+        val done = CountDownLatch(1)
+        val result = AtomicBoolean(false)
         return try {
-            service.dispatchGesture(builder.build(), null, null)
-            true
+            val dispatched = service.dispatchGesture(
+                builder.build(),
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gesture: GestureDescription?) {
+                        result.set(true)
+                        done.countDown()
+                    }
+
+                    override fun onCancelled(gesture: GestureDescription?) {
+                        result.set(false)
+                        done.countDown()
+                    }
+                },
+                gestureCallbackHandler
+            )
+            if (!dispatched) return false
+            if (!done.await(GESTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                Log.w(tag, "gesture callback সময়মতো আসেনি — হয়েছে ধরে নিচ্ছি না")
+                return false
+            }
+            result.get()
         } catch (t: Throwable) {
             Log.w(tag, "gesture failed: ${t.javaClass.simpleName}")
             false
+        }
+    }
+
+    companion object {
+        /** How long dispatch() waits for Android's completed/cancelled callback. */
+        private const val GESTURE_TIMEOUT_MS = 3000L
+
+        /**
+         * Gesture callbacks run here, not on the main looper — otherwise a
+         * caller on the main thread could never wait for the callback without
+         * deadlocking (the callback itself needs the main thread).
+         */
+        private val gestureCallbackHandler: Handler by lazy {
+            val t = HandlerThread("jimi-gesture-cb").apply { start() }
+            Handler(t.looper)
         }
     }
 }

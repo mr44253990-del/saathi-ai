@@ -1,11 +1,13 @@
 package com.saathi.ai.live
 
 import android.content.Context
+import android.os.Looper
 import com.saathi.ai.access.JimiAccessibilityService
 import com.saathi.ai.access.PhoneTools
 import com.saathi.ai.access.SmartTools
 import com.saathi.ai.access.AppKnowledge
 import com.saathi.ai.access.FileTools
+import com.saathi.ai.access.LocationTools
 import com.saathi.ai.media.MediaUnderstanding
 import com.saathi.ai.access.OfflinePacks
 import com.saathi.ai.data.SecurePrefs
@@ -24,6 +26,9 @@ class ToolExecutor(private val context: Context) {
     private val files = FileTools(context)
     private val media = MediaUnderstanding(context)
     private val prefs = SecurePrefs(context)
+
+    // Wave-5 (location): lazy — বেশিরভাগ সেশনে লোকেশন চাওয়া হয় না।
+    private val location by lazy { LocationTools(context) }
 
     // v2 helpers. Lazy because most sessions never touch root, games or the editor,
     // and constructing them eagerly would slow down every tool call.
@@ -88,12 +93,73 @@ class ToolExecutor(private val context: Context) {
             if (isDuplicate(name, a) && !name.startsWith("read_") && name != "recall") {
                 return "একই কাজ এইমাত্র করেছি ($name) — আবার করছি না। স্ক্রিনে যা হয়েছে সেটা দেখে পরের ধাপে যাও।"
             }
+            // ---- ApprovalGate হুক (অডিট §6): Live টুল কল এতদিন এই গেট ছাড়াই
+            //      চলত — call_number / send_sms / delete_file / root_exec /
+            //      install_apk সরাসরি চলত। এখন প্রতিটা কলের শুরুতে classify()
+            //      চলে; HIGH/BLOCKED হলে Live কলও থামে — এটাই লক্ষ্য।
+            //
+            //      execute() suspend নয়, তাই suspend ask() ডাকা যায় না।
+            //      তবে non-suspend পথ আছে: askBlocking() (runBlocking) —
+            //      Live টুল কল toolPool ব্যাকগ্রাউন্ড থ্রেডে চলে
+            //      (LiveSessionService.onToolCall দেখো) বলে সেখানে সেটা
+            //      নিরাপদ; shizuku_exec এই ফাইলেই আগে থেকে askBlocking
+            //      ব্যবহার করে। মূল থ্রেডে ডাকলে UI আটকে যেত (অনুমোদনের
+            //      উত্তর UI থেকেই আসে), তাই সেখানে ব্লক না করে নিরাপদে
+            //      প্রত্যাখ্যান করি — অর্কেস্ট্রেটর পথে চাইতে বলি।
+            //      BLOCKED (OTP/পাসওয়ার্ড বদল/চূড়ান্ত পেমেন্ট…) কখনো
+            //      জিজ্ঞেস করা হয় না — সরাসরি নীতিতে প্রত্যাখ্যান।
+            val risk = gate.classify(name, a.toString())
+            when {
+                risk == com.saathi.ai.core.ApprovalGate.Risk.BLOCKED -> {
+                    return "আটকে: এই কাজটি নীতিমালায় নিষিদ্ধ ($name) — জিমি কখনো নিজে করে না। " +
+                        "সব প্রস্তুত করে দিচ্ছি, শেষ ধাপটা তুমি করো।"
+                }
+                risk >= com.saathi.ai.core.ApprovalGate.Risk.HIGH -> {
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        return "আটকে: «$name» উচ্চ ঝুঁকির কাজ — অনুমোদন দরকার, কিন্তু এই পথে " +
+                            "অনুমোদন চাওয়া যায় না। অর্কেস্ট্রেটর পথে (agent_run / engine_start) " +
+                            "চাইলে অনুমোদন নিয়ে করা যাবে।"
+                    }
+                    val outcome = gate.askBlocking(context, name, a.toString())
+                    if (!outcome.allowed) {
+                        return "আটকে: ${outcome.note}"
+                    }
+                }
+                risk == com.saathi.ai.core.ApprovalGate.Risk.MEDIUM -> {
+                    errs.info("permission", "সতর্কতাস্তরের Live টুল কল: $name", a.toString().take(200))
+                }
+            }
             when (name) {
                 "open_app" -> tools.openApp(a.str("name"))
                 "open_url" -> tools.openUrl(a.str("url"))
                 "web_search" -> if (smart.webSearch(a.str("query"))) "খুঁজে দেখাচ্ছি" else "সার্চ করা গেল না"
                 "open_weather" -> smart.openWeather(a.str("location"))
                 "map_search" -> if (smart.mapSearch(a.str("query"))) "ম্যাপে খুঁজছি" else "ম্যাপ খোলা গেল না"
+                // ---- location (Wave-4-এর টুল, Wave-5-এর ওয়্যারিং)
+                "get_current_location" -> {
+                    // LocationTools.getCurrentLocation() ভেতরে Tasks.await
+                    // ব্যবহার করে — মেইন থ্রেডে ডাকা যাবে না। Live পথে
+                    // execute() toolPool ব্যাকগ্রাউন্ড থ্রেডে চলে
+                    // (LiveSessionService.onToolCall), তাই সেখানে নিরাপদ।
+                    // মেইন থ্রেডে এলে ব্লক না করে নিরাপদ বার্তা ফেরত দিই —
+                    // উপরের ApprovalGate হুকের HIGH শাখার একই নিয়ম।
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        "লোকেশন এখন এই পথে নেওয়া যাচ্ছে না — Live সেশনে (ভয়েসে) বললে নেব।"
+                    } else {
+                        location.getCurrentLocation()
+                    }
+                }
+                "save_location" -> {
+                    val name = a.str("name")
+                    val lat = a.numDouble("latitude")
+                    val lng = a.numDouble("longitude")
+                    when {
+                        name.isBlank() -> "সেভ করতে জায়গার নাম দাও — যেমন «বাসা» বা «অফিস»।"
+                        lat == null || lng == null -> "«$name» সেভ করতে অক্ষাংশ (latitude) ও দ্রাঘিমাংশ (longitude) সংখ্যায় দাও — যেমন 23.81, 90.41।"
+                        else -> location.saveLocation(name, lat, lng, a.str("address"))
+                    }
+                }
+                "navigate_to" -> location.navigateTo(a.str("query"))
                 "play_store_search" -> if (smart.playStoreSearch(a.str("query"))) "Play Store-এ খুঁজছি" else "Play Store খোলা গেল না"
                 "upi_pay" -> smart.upiPay(a.str("vpa"), a.str("payee"), a.str("amount"), a.str("note"))
                 "upi_scan" -> smart.upiScan()
@@ -332,8 +398,8 @@ class ToolExecutor(private val context: Context) {
                 }
 
                 "read_screen" -> tools.readScreen()
-                "screen_tap" -> tools.screenTap(a.str("text"))
-                "screen_tap_at" -> tools.screenTapAt(a.num("x"), a.num("y"))
+                "screen_tap" -> screenTapVerified(a.str("text"))
+                "screen_tap_at" -> screenTapAtVerified(a.num("x"), a.num("y"))
                 "screen_scroll" -> tools.screenScroll(a.bool("down", true))
                 "screen_type" -> tools.screenType(a.str("text"))
                 "screen_zoom" -> tools.screenZoom(a.bool("zoom_in", true))
@@ -686,6 +752,49 @@ class ToolExecutor(private val context: Context) {
         return if (pasted) "পেস্ট করেছি" else "পেস্ট মেনু খোলেনি — ক্লিপবোর্ডের লেখা: ${smart.paste()}"
     }
 
+    /**
+     * screen_tap with post-tap verification (অডিট §1): ট্যাপের আগে ও পরে
+     * dumpScreen তুলে মেলানো হয়। ট্যাপ করা লেখাটি আর আগের জায়গায় নেই, বা
+     * স্ক্রিন বদলেছে — কোনোটাই না হলে ফলে "যাচাই হয়নি" লেখা থাকে, মিথ্যা
+     * "হয়েছে" নয়। dumpScreen-এ স্থানাঙ্ক থাকে না, তাই "স্ক্রিন বদলেছে"
+     * (ডাম্পের লেখা বদলেছে) দিয়েই যাচাই করা হয়; ঘড়ির সময়ের মতো চলমান
+     * লেখা বদলালে ভুলভাবে "যাচাই হয়েছে" বলতে পারে — এটা এই যাচাইয়ের
+     * জানা সীমা, pixel-তুলনা নয়।
+     */
+    private fun screenTapVerified(text: String): String {
+        val svc = JimiAccessibilityService.instance
+            ?: return tools.screenTap(text) // Accessibility বন্ধ — ভেতরেই বলে দেবে
+        val before = svc.dumpScreen()
+        val result = tools.screenTap(text)
+        if (!result.startsWith("Tapped")) return result
+        Thread.sleep(700)
+        val after = svc.dumpScreen()
+        val textGone = before.contains(text, ignoreCase = true) &&
+            !after.contains(text, ignoreCase = true)
+        return if (after != before || textGone) {
+            "$result — যাচাই হয়েছে (ট্যাপের পর স্ক্রিন বদলেছে)"
+        } else {
+            "$result — যাচাই হয়নি (ট্যাপের পর স্ক্রিন বদলায়নি; ট্যাপটি আসলে কাজ করেছে " +
+                "কি না নিশ্চিত নয় — আরেকবার চেষ্টা করো বা screen_look দিয়ে দেখো)"
+        }
+    }
+
+    /** screen_tap_at-এর একই যাচাই — লেখা নেই বলে শুধু স্ক্রিন-পরিবর্তন দেখা হয়। */
+    private fun screenTapAtVerified(x: Int, y: Int): String {
+        val svc = JimiAccessibilityService.instance
+            ?: return tools.screenTapAt(x, y)
+        val before = svc.dumpScreen()
+        val result = tools.screenTapAt(x, y)
+        if (!result.startsWith("Tapped")) return result
+        Thread.sleep(700)
+        val after = svc.dumpScreen()
+        return if (after != before) {
+            "$result — যাচাই হয়েছে (ট্যাপের পর স্ক্রিন বদলেছে)"
+        } else {
+            "$result — যাচাই হয়নি (ট্যাপের পর স্ক্রিন বদলায়নি; ট্যাপটি আসলে কাজ করেছে কি না নিশ্চিত নয়)"
+        }
+    }
+
     private inline fun gesture(block: (com.saathi.ai.access.GestureEngine) -> Boolean): String {
         val svc = JimiAccessibilityService.instance ?: return "Accessibility বন্ধ — চালু করো"
         return if (block(svc.gestures)) "হয়েছে" else "হয়নি"
@@ -693,6 +802,15 @@ class ToolExecutor(private val context: Context) {
 
     private fun JSONObject.str(key: String): String = optString(key, "")
     private fun JSONObject.num(key: String): Int = optDouble(key, 0.0).toInt()
+    /** Double প্যারামিটার: JSON সংখ্যা বা সংখ্যা-লেখা string — দুটোই নেয়। */
+    private fun JSONObject.numDouble(key: String): Double? {
+        if (!has(key)) return null
+        return when (val v = opt(key)) {
+            is Number -> v.toDouble()
+            is String -> v.trim().toDoubleOrNull()
+            else -> null
+        }
+    }
     private fun JSONObject.bool(key: String, fallback: Boolean): Boolean =
         if (has(key)) optBoolean(key, fallback) else fallback
     private fun JSONObject.int(key: String, fallback: Int): Int =

@@ -9,12 +9,16 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.saathi.ai.live.SessionHub
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -276,21 +280,45 @@ class JimiAccessibilityService : AccessibilityService() {
         )
     }
 
+    /**
+     * Dispatches a gesture and returns what Android actually did with it — not
+     * just that it was sent. The old code returned `true` as soon as
+     * `dispatchGesture()` was called, without reading the callback, so a tap
+     * that never landed was reported as done. Now the callback's
+     * completed/cancelled result is awaited (at most [GESTURE_TIMEOUT_MS]);
+     * a timeout or a cancellation returns false.
+     *
+     * The callback runs on a dedicated thread (never the main looper), so
+     * waiting for it is safe even if the caller is on the main thread.
+     */
     private fun gesture(vararg strokes: GestureDescription.StrokeDescription): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
-        val intent = AtomicBoolean(false)
+        val done = CountDownLatch(1)
+        val result = AtomicBoolean(false)
         return try {
             val builder = GestureDescription.Builder()
             strokes.forEach { builder.addStroke(it) }
-            dispatchGesture(
+            val dispatched = dispatchGesture(
                 builder.build(),
                 object : GestureResultCallback() {
-                    override fun onCompleted(d: GestureDescription?) = intent.set(true)
-                    override fun onCancelled(d: GestureDescription?) = intent.set(false)
+                    override fun onCompleted(d: GestureDescription?) {
+                        result.set(true)
+                        done.countDown()
+                    }
+
+                    override fun onCancelled(d: GestureDescription?) {
+                        result.set(false)
+                        done.countDown()
+                    }
                 },
-                null
+                gestureCallbackHandler
             )
-            true
+            if (!dispatched) return false
+            if (!done.await(GESTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                Log.w(TAG, "gesture callback সময়মতো আসেনি — ট্যাপ হয়েছে ধরে নিচ্ছি না")
+                return false
+            }
+            result.get()
         } catch (t: Throwable) {
             Log.w(TAG, "gesture failed", t)
             false
@@ -421,6 +449,19 @@ class JimiAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "JimiA11y"
+
+        /** How long gesture() waits for Android's completed/cancelled callback. */
+        private const val GESTURE_TIMEOUT_MS = 3000L
+
+        /**
+         * Gesture callbacks run here, not on the main looper — otherwise a
+         * caller on the main thread could never wait for the callback without
+         * deadlocking (the callback itself needs the main thread).
+         */
+        private val gestureCallbackHandler: Handler by lazy {
+            val t = HandlerThread("jimi-gesture-cb").apply { start() }
+            Handler(t.looper)
+        }
 
         @Volatile
         var instance: JimiAccessibilityService? = null

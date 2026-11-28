@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.saathi.ai.bubble.BubbleService
+import com.saathi.ai.capture.LiveSessionService
 import com.saathi.ai.data.SecurePrefs
 import com.saathi.ai.hotword.HotwordService
 import com.saathi.ai.ui.theme.Aqua
@@ -86,10 +88,39 @@ fun SettingsScreen(
     var searchGrounding by remember { mutableStateOf(prefs.searchGrounding) }
     var revealKey by remember { mutableStateOf(false) }
     var memory by remember { mutableStateOf(prefs.recall()) }
-    var saved by remember { mutableStateOf(false) }
+    // S1/S2 — সব সেটিং auto-save: বদলালেই সঙ্গে সঙ্গে prefs-এ লেখা হয়,
+    // আলাদা "সেভ করো" বাটন নেই। প্রতিটা বদলে ছোট "সেভ হয়েছে" ইঙ্গিত
+    // 1.5 সেকেন্ড দেখিয়ে মিলিয়ে যায় (savedTick বাড়লেই টাইমার নতুন করে শুরু)।
+    var showSaved by remember { mutableStateOf(false) }
+    var savedTick by remember { mutableStateOf(0) }
+    var savedMessage by remember { mutableStateOf("সেভ হয়েছে") }
+    // S3 — voice/model বদলালে চলতি সেশনে প্রয়োগের প্রম্পট দেখানোর flag।
+    var showApplyPrompt by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf("") }
     var deepInfo by remember { mutableStateOf("রুট ও টার্মিনালের অবস্থা দেখা হচ্ছে…") }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(savedTick) {
+        if (savedTick == 0) return@LaunchedEffect
+        delay(1500)
+        showSaved = false
+    }
+
+    fun markSaved(message: String = "সেভ হয়েছে") {
+        savedMessage = message
+        showSaved = true
+        savedTick++
+    }
+
+    /** voice/model বদলালে: সেশন চললে এখনই প্রয়োগের প্রম্পট, না চললে শুধু নোট। */
+    fun onVoiceOrModelChanged() {
+        if (LiveSessionService.instance != null) {
+            markSaved()
+            showApplyPrompt = true
+        } else {
+            markSaved("সেভ হয়েছে · পরের সেশনে প্রযোজ্য হবে")
+        }
+    }
 
     // Both of these touch su / PackageManager, so they never run on the UI thread.
     LaunchedEffect(Unit) {
@@ -165,11 +196,37 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(12.dp))
 
+            // S4 — Keystore ভাঙলে API key plain-text fallback-এ যায়; চুপচাপ নয়, জানিয়ে দেওয়া হয়।
+            if (prefs.isFallback) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFFE8A33D).copy(alpha = 0.12f))
+                        .border(1.dp, Color(0xFFE8A33D).copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                        .padding(13.dp)
+                ) {
+                    Text("সতর্কতা: Keystore কাজ করছে না", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "এই ফোনে এনক্রিপ্ট করা সংরক্ষণ চালু হয়নি, তাই API key এনক্রিপ্ট ছাড়া সংরক্ষিত হচ্ছে। " +
+                            "Keystore ঠিক থাকলে এই বার্তা দেখাবে না।",
+                        color = TextPrimary.copy(alpha = 0.85f), fontSize = 11.sp, lineHeight = 16.sp
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+
             // ---------- API key
             SectionCard(title = "Gemini API Key", icon = SaathiIcons.Key) {
                 OutlinedTextField(
                     value = apiKey,
-                    onValueChange = { apiKey = it.trim() },
+                    onValueChange = {
+                        apiKey = it.trim()
+                        prefs.apiKey = apiKey
+                        markSaved()
+                        onSaved()
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = { Text("AIza…", color = TextMuted, fontSize = 13.sp) },
                     visualTransformation = if (revealKey) VisualTransformation.None
@@ -222,7 +279,7 @@ fun SettingsScreen(
                 ChipRow(
                     options = SecurePrefs.MODELS,
                     selected = model,
-                    onSelect = { model = it },
+                    onSelect = { model = it; prefs.model = it; onVoiceOrModelChanged() },
                     labelMapper = { m ->
                         when (m) {
                             "gemini-3.8-live" -> "3.8 Live"
@@ -243,8 +300,38 @@ fun SettingsScreen(
                 ChipRow(
                     options = SecurePrefs.VOICES,
                     selected = voice,
-                    onSelect = { voice = it }
+                    onSelect = { voice = it; prefs.voice = it; onVoiceOrModelChanged() }
                 )
+            }
+
+            // S3 — voice/model বদলালে চলতি সেশনে প্রয়োগের প্রম্পট। সেশন না
+            // চললে এই কার্ড আসে না; তখন "পরের সেশনে প্রযোজ্য হবে" নোটই দেখায়।
+            if (showApplyPrompt) {
+                Spacer(Modifier.height(14.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(jimi.secondary.copy(alpha = 0.10f))
+                        .border(1.dp, jimi.secondary.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
+                        .padding(16.dp)
+                ) {
+                    Text("কণ্ঠ/মডেল বদলেছে", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "এখনই নতুন সেশনে প্রয়োগ করব? হ্যাঁ চাপলে চলতি সেশন বন্ধ হয়ে " +
+                            "নতুন কণ্ঠ/মডেল দিয়ে আবার শুরু হবে।",
+                        color = TextPrimary.copy(alpha = 0.85f), fontSize = 12.sp, lineHeight = 17.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SmallAction("এখনই প্রয়োগ করো") {
+                            showApplyPrompt = false
+                            LiveSessionService.instance?.reconnect()
+                        }
+                        SmallAction("পরে") { showApplyPrompt = false }
+                    }
+                }
             }
 
             Spacer(Modifier.height(14.dp))
@@ -254,7 +341,7 @@ fun SettingsScreen(
                 ChipRow(
                     options = listOf("bn", "en", "auto"),
                     selected = language,
-                    onSelect = { language = it },
+                    onSelect = { language = it; prefs.language = it; markSaved() },
                     labelMapper = { l ->
                         when (l) {
                             "bn" -> "বাংলা"
@@ -271,7 +358,11 @@ fun SettingsScreen(
             SectionCard(title = "Jimi-র ব্যক্তিত্ব", icon = SaathiIcons.Heart) {
                 OutlinedTextField(
                     value = persona,
-                    onValueChange = { persona = it },
+                    onValueChange = {
+                        persona = it
+                        prefs.persona = if (it.trim() == SecurePrefs.DEFAULT_PERSONA.trim()) "" else it
+                        markSaved()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(150.dp),
@@ -287,7 +378,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Aqua.copy(alpha = 0.12f))
-                        .clickable { persona = SecurePrefs.DEFAULT_PERSONA }
+                        .clickable { persona = SecurePrefs.DEFAULT_PERSONA; prefs.persona = ""; markSaved() }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 )
             }
@@ -628,7 +719,7 @@ fun SettingsScreen(
                     title = "কথার লিখিত রূপ দেখাও",
                     subtitle = "তুমি আর Jimi কী বলছে, স্ক্রিনে লেখা আকারে দেখাবে",
                     checked = showTranscript,
-                    onChange = { showTranscript = it }
+                    onChange = { showTranscript = it; prefs.showTranscript = it; markSaved() }
                 )
                 Spacer(Modifier.height(10.dp))
                 ToggleRow(
@@ -642,7 +733,7 @@ fun SettingsScreen(
                     title = "Google Search গ্রাউন্ডিং",
                     subtitle = "Jimi দরকারমতো লাইভ তথ্য খুঁজে উত্তর দিতে পারবে",
                     checked = searchGrounding,
-                    onChange = { searchGrounding = it }
+                    onChange = { searchGrounding = it; prefs.searchGrounding = it; markSaved() }
                 )
             }
 
@@ -672,25 +763,26 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(22.dp))
 
-            GradientButton(
-                text = if (saved) "সেভ হয়েছে" else "সেভ করো",
-                modifier = Modifier.fillMaxWidth(),
-                icon = SaathiIcons.Check
-            ) {
-                prefs.apiKey = apiKey
-                prefs.model = model
-                prefs.voice = voice
-                prefs.language = language
-                prefs.persona = if (persona.trim() == SecurePrefs.DEFAULT_PERSONA.trim()) "" else persona
-                prefs.showTranscript = showTranscript
-                prefs.searchGrounding = searchGrounding
-                saved = true
-                onSaved()
+            // S1/S2 — "সেভ করো" বাটন তুলে দেওয়া হয়েছে: উপরের প্রতিটা বদল
+            // সঙ্গে সঙ্গে prefs-এ লেখা হয়। এখানে শুধু "সেভ হয়েছে" ইঙ্গিত।
+            if (showSaved) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50))
+                        .background(Aqua.copy(alpha = 0.12f))
+                        .border(1.dp, Aqua.copy(alpha = 0.25f), RoundedCornerShape(50))
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(SaathiIcons.Check, null, tint = Aqua, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(savedMessage, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.height(10.dp))
             }
-
-            Spacer(Modifier.height(10.dp))
             Text(
-                "নতুন সেটিং চলতি সেশনে নয়, পরের সেশনে প্রযোজ্য হবে।",
+                "বদলালেই সঙ্গে সঙ্গে সেভ হয় — আলাদা করে সেভ করতে হয় না।",
                 color = TextMuted.copy(alpha = 0.7f),
                 fontSize = 10.5.sp
             )
@@ -704,7 +796,19 @@ fun SettingsScreen(
                 .width(16.dp)
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
+                .navigationBarsPadding(),
+            // N4 — রেলে ট্যাপ করলে সংশ্লিষ্ট সেকশনে স্ক্রল করে। সেকশনগুলোর
+            // উচ্চতা নির্দিষ্ট নয় বলে আনুমানিক ভগ্নাংশ ব্যবহার করা হয়েছে:
+            // মোট স্ক্রল-দূরত্বকে সেকশন সংখ্যায় ভাগ করে লক্ষ্য সেকশনের
+            // কাছাকাছি যাওয়া হয় (নিখুঁত সেকশন-শুরু নয়)।
+            onSelect = { idx ->
+                scope.launch {
+                    val target = if (sectionNames.size > 1)
+                        (scroll.maxValue * idx / (sectionNames.size - 1)).coerceIn(0, scroll.maxValue)
+                    else 0
+                    scroll.animateScrollTo(target)
+                }
+            }
         )
       }
     }

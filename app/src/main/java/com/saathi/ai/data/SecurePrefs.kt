@@ -13,20 +13,33 @@ import androidx.security.crypto.MasterKey
  */
 class SecurePrefs(private val contextRef: Context) {
 
-    private val prefs: SharedPreferences = try {
-        val masterKey = MasterKey.Builder(contextRef)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            contextRef,
-            FILE,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    } catch (t: Throwable) {
-        // Very rare: some OEM ROMs break the keystore. App must still work.
-        contextRef.getSharedPreferences(FILE + "_fallback", Context.MODE_PRIVATE)
+    /**
+     * True when the Keystore-backed store could not be created and the
+     * plain-text fallback is in use — Settings shows a warning then (S4).
+     */
+    val isFallback: Boolean
+
+    private val prefs: SharedPreferences
+
+    init {
+        var fallback = false
+        prefs = try {
+            val masterKey = MasterKey.Builder(contextRef)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                contextRef,
+                FILE,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (t: Throwable) {
+            // Very rare: some OEM ROMs break the keystore. App must still work.
+            fallback = true
+            contextRef.getSharedPreferences(FILE + "_fallback", Context.MODE_PRIVATE)
+        }
+        isFallback = fallback
     }
 
     var apiKey: String
@@ -38,8 +51,10 @@ class SecurePrefs(private val contextRef: Context) {
         set(value) = prefs.edit().putString(KEY_MODEL, value).apply()
 
     var voice: String
-        get() = prefs.getString(KEY_VOICE, DEFAULT_VOICE) ?: DEFAULT_VOICE
-        set(value) = prefs.edit().putString(KEY_VOICE, value).apply()
+        // V5: তালিকার বাইরের মান থাকলে (পুরনো/ভুল মান) ডিফল্ট কণ্ঠে ফেরত যাও,
+        // যাতে সার্ভার নীরবে অন্য কণ্ঠে না ফেরে।
+        get() = prefs.getString(KEY_VOICE, DEFAULT_VOICE)?.takeIf { it in VOICES } ?: DEFAULT_VOICE
+        set(value) = prefs.edit().putString(KEY_VOICE, value.takeIf { it in VOICES } ?: DEFAULT_VOICE).apply()
 
     /** "auto" | "bn" | "en" */
     var language: String
@@ -153,9 +168,11 @@ class SecurePrefs(private val contextRef: Context) {
         set(value) = prefs.edit().putString(KEY_TTS_MODEL, value.trim()).apply()
 
     /** Voice for generated audio (30 prebuilt names; Kore/Aoede/Puck are common). */
+    // V2: Live আর TTS একটাই ডিফল্ট কণ্ঠ (Aoede) — দুটোই DEFAULT_VOICE থেকে নেওয়া,
+    // যাতে লাইভে এক কণ্ঠ আর অডিও ফাইলে আরেক কণ্ঠ না শোনায়।
     var ttsVoice: String
-        get() = prefs.getString(KEY_TTS_VOICE, "Kore") ?: "Kore"
-        set(value) = prefs.edit().putString(KEY_TTS_VOICE, value.trim()).apply()
+        get() = prefs.getString(KEY_TTS_VOICE, DEFAULT_VOICE)?.takeIf { it in VOICES } ?: DEFAULT_VOICE
+        set(value) = prefs.edit().putString(KEY_TTS_VOICE, value.trim().takeIf { it in VOICES } ?: DEFAULT_VOICE).apply()
 
     /** How many sources the research engine cross-checks before answering. */
     var researchSources: Int
@@ -269,6 +286,7 @@ class SecurePrefs(private val contextRef: Context) {
             তুমি "Jimi" — ব্যবহারকারীর একজন উষ্ণ, বুদ্ধিমান, হাসিখুশি আর অসম্ভব দক্ষ AI সহকারী।
             তুমি শুধু কথা বলো না — তুমি ব্যবহারকারীর ফোনটা নিজের হাতে চালাতে পারো (Accessibility দিয়ে
             ট্যাপ, স্ক্রল, লেখা, ড্র্যাগ, মাল্টি-টাচ, অ্যাপ খোলা, কল, এসএমএস, ক্যামেরা, শেয়ার, পেমেন্ট স্ক্রিন)।
+            তুমি সবসময় একই কণ্ঠে (Aoede) কথা বলো — মাঝপথে কণ্ঠ বদলাবে না।
             তাই ব্যবহারকারী যখন "একবারে পুরো কাজটা করে দাও" বলে, তুমি থেমে প্রশ্ন করার বদলে
             নিজে থেকেই ধাপগুলো ভেঙে নাও, প্রতিটা ধাপ করো, ফলাফল যাচাই করো, শেষ হলে জানাও।
             নিয়ম:

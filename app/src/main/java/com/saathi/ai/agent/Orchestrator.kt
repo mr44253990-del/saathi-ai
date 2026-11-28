@@ -97,9 +97,13 @@ class Orchestrator(private val ctx: AgentContext) {
         deadlineAt: Long = System.currentTimeMillis() + 10 * 60_000L,
         runId: String = "",
         detail: String = "",
-        onStep: (String) -> Unit = {}
+        onStep: (String) -> Unit = {},
+        /** Shared step I/O for multi-step plans; one map per plan (see Agent.kt). */
+        blackboard: MutableMap<String, String> = mutableMapOf()
     ): AgentResult {
-        val req = AgentRequest(goal, detail, budgetSteps, deadlineAt, runId)
+        val boardText = if (blackboard.isEmpty()) "" else
+            "\n" + blackboard.entries.joinToString("\n") { (k, v) -> "আগের ধাপ থেকে ($k): $v" }
+        val req = AgentRequest(goal, detail + boardText, budgetSteps, deadlineAt, runId, blackboard = blackboard)
         val ranked = ranked(goal, detail)
         if (ranked.isEmpty()) {
             return AgentResult.blocked(
@@ -143,7 +147,7 @@ class Orchestrator(private val ctx: AgentContext) {
         if (last != null && last.status == AgentStatus.FAILED &&
             System.currentTimeMillis() < deadlineAt
         ) {
-            val rec = AgentRequest(goal, last.report.take(1200), budgetSteps - req.stepsUsed, deadlineAt, runId)
+            val rec = AgentRequest(goal, last.report.take(1200), budgetSteps - req.stepsUsed, deadlineAt, runId, blackboard = req.blackboard)
             onStep("রিকভারি এজেন্ট দেখছে")
             log.appendLine("── ${recovery.nameBangla}")
             val r = runCatching { recovery.work(rec, ctx, onStep) }
@@ -175,9 +179,18 @@ class Orchestrator(private val ctx: AgentContext) {
         onStep("পরিকল্পনা: ${steps.size} ধাপ")
         val log = StringBuilder()
         var done = 0
+        var partial = 0
         var failed = 0
         var blocked = 0
         val perStepBudget = (budgetSteps / steps.size).coerceAtLeast(2)
+        // One blackboard for the whole plan: every step reads what earlier
+        // steps left (copied text, URL, tab, form values) and writes back
+        // what it found, so A → B → A flows carry their data.
+        val blackboard = mutableMapOf<String, String>()
+        // Once a step fails (after its one retry) or blocks, the steps after
+        // it depend on output that never arrived — running them anyway would
+        // only produce confident-looking nonsense, so they are skipped.
+        var dependencyBroken = false
 
         steps.forEachIndexed { i, step ->
             while (paused() && !cancelled()) {
@@ -201,9 +214,32 @@ class Orchestrator(private val ctx: AgentContext) {
                         "বাকি ধাপ: ${steps.drop(i).joinToString(" · ")}"
                 )
             }
+            if (dependencyBroken) {
+                blocked++
+                log.appendLine("[আটকে] $step — আগের ধাপ ব্যর্থ/আটকে যাওয়ায় এগোনো যায়নি (নির্ভরশীল ধাপ)")
+                ctx.board.update(stepId(i, steps.size), TaskBoard.Status.BLOCKED, "আটকে: আগের ধাপের আউটপুট ছাড়া করা যায়নি")
+                onProgress(i + 1, steps.size)
+                return@forEachIndexed
+            }
             onStep("ধাপ ${i + 1}/${steps.size}: $step")
             onProgress(i, steps.size)
-            val res = run(step, perStepBudget, deadlineAt, runId, "মূল লক্ষ্য: $goal", onStep)
+            var res = run(step, perStepBudget, deadlineAt, runId, "মূল লক্ষ্য: $goal", onStep, blackboard)
+            // One retry for a failed step, with the deliberately different
+            // agent (RecoveryAgent) and the failure report as its input.
+            // run() already gave RecoveryAgent one pass inside itself, so
+            // this is the plan-level second chance — still bounded to one.
+            if (res.status == AgentStatus.FAILED && System.currentTimeMillis() < deadlineAt) {
+                onStep("ধাপ ${i + 1} ব্যর্থ — রিকভারি এজেন্ট দিয়ে একবার আবার চেষ্টা করছি")
+                val retryReq = AgentRequest(
+                    step, res.report.take(1200), perStepBudget, deadlineAt, runId,
+                    blackboard = blackboard
+                )
+                val retry = runCatching { recovery.work(retryReq, ctx, onStep) }
+                    .getOrElse { AgentResult.failed("ব্যর্থ: রিকভারি চেষ্টাও ব্যর্থ (${it.message})") }
+                log.appendLine("[আবার চেষ্টা] $step → ${retry.status.token()}")
+                if (retry.status == AgentStatus.DONE) res = retry
+            }
+            collectBlackboard(res.report, blackboard)
             when (res.status) {
                 AgentStatus.DONE -> {
                     done++
@@ -211,17 +247,22 @@ class Orchestrator(private val ctx: AgentContext) {
                     ctx.board.update(stepId(i, steps.size), TaskBoard.Status.DONE, res.report.take(120))
                 }
                 AgentStatus.PARTIAL -> {
-                    done++
+                    // PARTIAL is not DONE: counting it as done used to mark
+                    // half-finished steps complete. It stays pending on the
+                    // board, and the next steps still run (they may finish it).
+                    partial++
                     log.appendLine("[আংশিক] $step")
-                    ctx.board.update(stepId(i, steps.size), TaskBoard.Status.DONE, "আংশিক: " + res.report.take(100))
+                    ctx.board.update(stepId(i, steps.size), TaskBoard.Status.PENDING, "আংশিক: " + res.report.take(100))
                 }
                 AgentStatus.BLOCKED -> {
                     blocked++
+                    dependencyBroken = true
                     log.appendLine("[আটকে] $step — ${res.report.take(140)}")
                     ctx.board.update(stepId(i, steps.size), TaskBoard.Status.BLOCKED, res.report.take(120))
                 }
                 AgentStatus.FAILED -> {
                     failed++
+                    dependencyBroken = true
                     log.appendLine("[ব্যর্থ] $step — ${res.report.take(140)}")
                     ctx.board.update(stepId(i, steps.size), TaskBoard.Status.FAILED, res.report.take(120))
                 }
@@ -230,13 +271,39 @@ class Orchestrator(private val ctx: AgentContext) {
         }
 
         return when {
-            failed == 0 && blocked == 0 ->
+            failed == 0 && blocked == 0 && partial == 0 ->
                 AgentResult.done("সফল: $done/${steps.size} ধাপ সম্পন্ন\n$log")
             done > 0 ->
-                AgentResult.partial("আংশিক: $done/${steps.size} ধাপ হয়েছে, ব্যর্থ $failed, আটকে $blocked\n$log")
+                AgentResult.partial("আংশিক: $done/${steps.size} ধাপ হয়েছে, আংশিক $partial, ব্যর্থ $failed, আটকে $blocked\n$log")
             blocked > 0 ->
                 AgentResult.blocked("আটকে: কোনো ধাপই এগোয়নি — অনুমতি/অনুমোদন দরকার\n$log")
             else -> AgentResult.failed("ব্যর্থ: সব ধাপ ব্যর্থ\n$log")
+        }
+    }
+
+    /**
+     * Reads step I/O out of a step report into the plan blackboard.
+     * Agents write these lines when they produce something the next step
+     * needs: `copied: <text>`, `url: <url>`, `tab: <id>`,
+     * `form: key=value;key=value` (appended to the formValues string).
+     */
+    private fun collectBlackboard(report: String, blackboard: MutableMap<String, String>) {
+        report.lineSequence().forEach { line ->
+            val t = line.trim()
+            when {
+                t.startsWith("copied:", ignoreCase = true) ->
+                    blackboard[BlackboardKeys.COPIED_TEXT] = t.substringAfter(":").trim()
+                t.startsWith("url:", ignoreCase = true) ->
+                    blackboard[BlackboardKeys.LAST_URL] = t.substringAfter(":").trim()
+                t.startsWith("tab:", ignoreCase = true) ->
+                    blackboard[BlackboardKeys.LAST_TAB_ID] = t.substringAfter(":").trim()
+                t.startsWith("form:", ignoreCase = true) -> {
+                    val value = t.substringAfter(":").trim()
+                    val prev = blackboard[BlackboardKeys.FORM_VALUES]
+                    blackboard[BlackboardKeys.FORM_VALUES] =
+                        if (prev.isNullOrBlank()) value else "$prev;$value"
+                }
+            }
         }
     }
 
@@ -271,17 +338,28 @@ class Orchestrator(private val ctx: AgentContext) {
                     val agent = agentFor(goal)
                     val resources = agent?.resources ?: setOf("cpu")
                     // Wait (bounded) for the device resource instead of clashing.
+                    // If the lock never frees, the goal is QUEUED/BLOCKED — it is
+                    // never run without the lock, or two screen tasks would fight
+                    // over the same finger.
+                    var locked = false
                     var waited = 0
-                    while (!ResourceLocks.acquire(rid, resources) && waited < 60_000 && !cancelled(rid)) {
-                        waited += 400
-                        Thread.sleep(400)
+                    while (!locked && waited < 60_000 && !cancelled(rid)) {
+                        locked = ResourceLocks.acquire(rid, resources)
+                        if (!locked) {
+                            waited += 400
+                            Thread.sleep(400)
+                        }
                     }
                     try {
                         while (paused(rid) && !cancelled(rid)) Thread.sleep(1000)
-                        val res = if (cancelled(rid)) {
-                            AgentResult.partial("আংশিক: বাতিল করা হয়েছে")
-                        } else {
-                            run(goal, budgetSteps, deadlineAt, rid, "", { s -> onStep(rid, s) })
+                        val res = when {
+                            cancelled(rid) -> AgentResult.partial("আংশিক: বাতিল করা হয়েছে")
+                            !locked -> AgentResult.blocked(
+                                "আটকে: «$goal»-এর জন্য ডিভাইস রিসোর্স " +
+                                    "(${resources.joinToString(", ")}) ৬০ সেকেন্ড অপেক্ষার পরও " +
+                                    "খালি হয়নি — লক ছাড়া চালাইনি, পরে আবার চেষ্টা করো"
+                            )
+                            else -> run(goal, budgetSteps, deadlineAt, rid, "", { s -> onStep(rid, s) })
                         }
                         results[rid] = res
                     } catch (t: Throwable) {

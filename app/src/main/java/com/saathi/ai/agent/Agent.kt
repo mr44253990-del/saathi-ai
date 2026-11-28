@@ -65,7 +65,16 @@ data class AgentRequest(
     val deadlineAt: Long = System.currentTimeMillis() + 10 * 60_000L,
     /** Identifier of the owning task run, so logs and artifacts can be traced. */
     val runId: String = "",
-    var stepsUsed: Int = 0
+    var stepsUsed: Int = 0,
+    /**
+     * Shared step I/O ("blackboard") for multi-step plans: what one step
+     * learned is visible to the next — copied text, the last URL/tab, form
+     * values. Keys are [BlackboardKeys]; `formValues` is one
+     * "key=value;key=value" string. The Orchestrator owns one map per plan
+     * and passes the same instance to every step, so A → B → A flows
+     * (copy in A, use in B, paste back in A) actually carry their data.
+     */
+    val blackboard: MutableMap<String, String> = mutableMapOf()
 ) {
     fun spend(n: Int = 1) {
         stepsUsed += n
@@ -73,6 +82,24 @@ data class AgentRequest(
 
     fun remainingSeconds(): Int =
         ((deadlineAt - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(0)
+
+    /** Blackboard rendered as detail lines, so agents see it in plain text. */
+    fun blackboardText(): String {
+        if (blackboard.isEmpty()) return ""
+        return blackboard.entries.joinToString("\n") { (k, v) -> "আগের ধাপ থেকে ($k): $v" }
+    }
+}
+
+/** Blackboard keys (see [AgentRequest.blackboard]). */
+object BlackboardKeys {
+    /** Text copied in an earlier step, ready to paste in a later one. */
+    const val COPIED_TEXT = "copiedText"
+    /** Last URL opened by the browser agent. */
+    const val LAST_URL = "lastUrl"
+    /** Last browser tab id, so a plan can switch back to it. */
+    const val LAST_TAB_ID = "lastTabId"
+    /** Form values as "key=value;key=value". */
+    const val FORM_VALUES = "formValues"
 }
 
 data class AgentResult(

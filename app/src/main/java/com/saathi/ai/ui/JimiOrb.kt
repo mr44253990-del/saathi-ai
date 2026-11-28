@@ -1,5 +1,6 @@
 package com.saathi.ai.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,7 +11,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -38,34 +41,51 @@ import kotlin.math.sin
  * middle of the screen. Now the liquid layer is clipped to the nucleus oval, so
  * whatever the phase, the silhouette stays a clean sphere.
  *
- * Layers, back → front: bloom haze → counter-rotating comet rings → 96-bar
+ * Layers, back → front: bloom haze → counter-rotating comet rings → 48-bar
  * spectrum → clipped liquid core → glass rim → specular highlight → satellites.
+ *
+ * Perf: in IDLE/ENDED only the breathe animation runs — spin, spinBack and wave
+ * are driven by [Animatable]s whose loops start only while the orb is active, so
+ * an idle orb stops paying for rotation. `intensity` is the user's orb-intensity
+ * setting ([SecurePrefs.orbIntensity]) and scales the orb's amplitude.
  */
 @Composable
 fun JimiOrb(
     phase: Phase,
     level: Float,
     modifier: Modifier = Modifier,
-    interactive: Boolean = true
+    intensity: Float = 1f
 ) {
     val spec = LocalJimi.current
     val p = jimi
 
+    // IDLE/ENDED: breathe only. The other loops are started on demand below.
+    val active = phase != Phase.IDLE && phase != Phase.ENDED
     val t = rememberInfiniteTransition(label = "orb")
-
-    val spin by t.animateFloat(
-        0f, 360f, infiniteRepeatable(tween(16000, easing = LinearEasing)), label = "spin"
-    )
-    val spinBack by t.animateFloat(
-        0f, -360f, infiniteRepeatable(tween(24000, easing = LinearEasing)), label = "spinBack"
-    )
     val breathe by t.animateFloat(
         0.97f, 1.03f, infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Reverse),
         label = "breathe"
     )
-    val wave by t.animateFloat(
-        0f, 6.2831f, infiniteRepeatable(tween(6000, easing = LinearEasing)), label = "wave"
-    )
+
+    val spinAnim = remember { Animatable(0f) }
+    val spinBackAnim = remember { Animatable(0f) }
+    val waveAnim = remember { Animatable(0f) }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        spinAnim.snapTo(0f)
+        spinBackAnim.snapTo(0f)
+        waveAnim.snapTo(0f)
+        kotlinx.coroutines.launch {
+            spinAnim.animateTo(360f, infiniteRepeatable(tween(16000, easing = LinearEasing)))
+        }
+        kotlinx.coroutines.launch {
+            spinBackAnim.animateTo(-360f, infiniteRepeatable(tween(24000, easing = LinearEasing)))
+        }
+        waveAnim.animateTo(6.2831f, infiniteRepeatable(tween(6000, easing = LinearEasing)))
+    }
+    val spin = if (active) spinAnim.value else 0f
+    val spinBack = if (active) spinBackAnim.value else 0f
+    val wave = if (active) waveAnim.value else 0f
 
     val mood = when (phase) {
         Phase.LISTENING, Phase.SPEAKING -> 1f
@@ -74,7 +94,8 @@ fun JimiOrb(
         Phase.ERROR -> 0.2f
         else -> 0.42f
     }
-    val amp = ((level.coerceIn(0f, 1f) * 0.7f) + 0.3f) * mood
+    val amp = ((level.coerceIn(0f, 1f) * 0.7f) + 0.3f) * mood *
+        intensity.coerceIn(0.2f, 2f)
 
     Box(modifier) {
         Canvas(Modifier.fillMaxSize()) {
@@ -149,7 +170,7 @@ private fun DrawScope.drawSpectrum(
     cx: Float, cy: Float, r: Float, p: JimiPalette,
     amp: Float, level: Float, spin: Float
 ) {
-    val bars = 96
+    val bars = 48
     val base = r * 0.755f
     for (i in 0 until bars) {
         val frac = i.toFloat() / bars
@@ -185,7 +206,7 @@ private fun DrawScope.drawCore(
     )
 
     clipPath(oval) {
-        val steps = 72
+        val steps = 36
         val liquid = Path()
         val top = cy - rr
         liquid.moveTo(cx - rr, cy + rr)

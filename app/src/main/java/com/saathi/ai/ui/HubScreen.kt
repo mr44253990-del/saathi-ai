@@ -63,6 +63,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HubScreen(
     accessibilityHealthy: Boolean,
+    orbIntensity: Float = 1f,
     onOpenMemory: () -> Unit,
     onOpenThemes: () -> Unit,
     onOpenDraw: () -> Unit,
@@ -77,6 +78,8 @@ fun HubScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by SessionHub.state.collectAsState()
+    // Hoisted so the SideRail can scroll the content to the tapped section.
+    val scrollState = rememberScrollState()
 
     var installedApps by remember { mutableStateOf(-1) }
     var knownApps by remember { mutableStateOf(-1) }
@@ -136,7 +139,7 @@ fun HubScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 18.dp)
             ) {
                 Spacer(Modifier.height(8.dp))
@@ -192,6 +195,7 @@ fun HubScreen(
                     JimiOrb(
                         phase = state.phase,
                         level = state.level,
+                        intensity = orbIntensity,
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .size(170.dp)
@@ -280,7 +284,20 @@ fun HubScreen(
                     .width(16.dp)
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .navigationBarsPadding(),
+                // Tapping a rail segment scrolls to that section (work → top,
+                // orb → hero, stats → numbers, pages → nav tiles, skills → grid).
+                // Targets are fractions of the scroll range — the sections have no
+                // fixed heights (health card appears/disappears), so exact pixel
+                // offsets would go stale.
+                onSelect = { i ->
+                    val fractions = listOf(0f, 0.14f, 0.30f, 0.52f, 0.85f)
+                    scope.launch {
+                        scrollState.animateScrollTo(
+                            (scrollState.maxValue * fractions[i]).toInt()
+                        )
+                    }
+                }
             )
         }
     }
