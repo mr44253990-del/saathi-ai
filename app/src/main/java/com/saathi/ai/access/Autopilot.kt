@@ -178,11 +178,10 @@ class Autopilot(
                         "(যেমন: সার্চ বক্সে «ঢাকা» লিখো)"
                     return false
                 }
-                // v6 Wave 1: এক-পথের typeText নয় — TypingHelper চেইন
-                // (SET_TEXT → clipboard+paste → root/Shizuku), প্রতিটা ধাপে
-                // ঘরে লেখা গেল কি না যাচাই করে। ব্যর্থ হলে ঠিক কী আটকেছে
-                // সেটাই blockedReason হয় — "পারিনা" নয়।
-                val typed = TypingHelper.type(service, value, label = describe(target))
+                // v6 Wave 4 — CI ফিক্স: Wave 1 লিখেছিল describe(target),
+                // কিন্তু actOn-এর প্যারামিটার node — target বলে কিছু নেই
+                // ("Unresolved reference 'target'")। label ঘরের বর্ণনাই।
+                val typed = TypingHelper.type(service, value, label = describe(node))
                 if (!typed.ok) {
                     blockedReason = typed.detail
                     return false
